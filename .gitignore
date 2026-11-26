@@ -1,0 +1,17 @@
+# Binaries and test outputs
+*.exe
+*.test
+*.out
+bin/
+
+# Local SQLite database files
+*.db
+*.db-wal
+*.db-shm
+
+# Web frontend dependencies and build
+web/node_modules/
+web/dist/
+
+# Environment variables
+.env
