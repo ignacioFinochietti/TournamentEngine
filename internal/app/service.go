@@ -91,7 +91,7 @@ func (s *Service) ListPlayers(ctx context.Context) ([]Player, error) {
 	return players, nil
 }
 
-// GetLeaderboard computes live Elo rankings and match record stats across all players.
+// GetLeaderboard computes live global Elo rankings and match record stats across all players.
 func (s *Service) GetLeaderboard(ctx context.Context) ([]LeaderboardEntry, error) {
 	players, err := s.store.ListPlayers(ctx)
 	if err != nil {
@@ -104,8 +104,59 @@ func (s *Service) GetLeaderboard(ctx context.Context) ([]LeaderboardEntry, error
 	return buildLeaderboard(players, history), nil
 }
 
-// GetPublicProfileByHandle returns a shareable player profile with live rank, stats, and Elo history.
+// GetLeaderboardBySport computes live Elo rankings scoped to a normalized sport,
+// or falls back to the global leaderboard when sport is empty.
+func (s *Service) GetLeaderboardBySport(ctx context.Context, sport string) ([]LeaderboardEntry, error) {
+	sportKey := NormalizeSport(sport)
+	if sportKey == "" {
+		return s.GetLeaderboard(ctx)
+	}
+
+	ratings, err := s.store.ListSportRatingsBySport(ctx, sportKey)
+	if err != nil {
+		return nil, err
+	}
+	players, err := s.store.ListPlayers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	history, err := s.store.ListAllRatingHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	playersByID := make(map[string]Player, len(players))
+	for _, p := range players {
+		playersByID[p.ID] = p
+	}
+
+	ratedPlayers := make([]Player, 0, len(ratings))
+	for _, r := range ratings {
+		p, ok := playersByID[r.PlayerID]
+		if !ok {
+			continue
+		}
+		p.Elo = r.Elo
+		ratedPlayers = append(ratedPlayers, p)
+	}
+
+	sportHistory := filterHistoryBySport(history, sportKey)
+	return buildLeaderboard(ratedPlayers, sportHistory), nil
+}
+
+// ListSports returns all distinct normalized sports across tournaments and sport ratings.
+func (s *Service) ListSports(ctx context.Context) ([]string, error) {
+	return s.store.ListDistinctSports(ctx)
+}
+
+// GetPublicProfileByHandle returns a shareable player profile with global rank, stats, and Elo history.
 func (s *Service) GetPublicProfileByHandle(ctx context.Context, handle string) (PlayerProfile, error) {
+	return s.GetPublicProfileByHandleForSport(ctx, handle, "")
+}
+
+// GetPublicProfileByHandleForSport returns a shareable player profile optionally scoped to a sport,
+// always including the player's per-sport rating breakdown.
+func (s *Service) GetPublicProfileByHandleForSport(ctx context.Context, handle, sport string) (PlayerProfile, error) {
 	normalized := normalizeHandle(handle)
 	if normalized == "" {
 		return PlayerProfile{}, fmt.Errorf("%w: handle is required", ErrInvalidInput)
@@ -114,7 +165,7 @@ func (s *Service) GetPublicProfileByHandle(ctx context.Context, handle string) (
 	if err != nil {
 		return PlayerProfile{}, err
 	}
-	leaderboard, err := s.GetLeaderboard(ctx)
+	sportRatings, err := s.store.GetPlayerSportRatings(ctx, player.ID)
 	if err != nil {
 		return PlayerProfile{}, err
 	}
@@ -126,9 +177,22 @@ func (s *Service) GetPublicProfileByHandle(ctx context.Context, handle string) (
 		history = []RatingHistoryEntry{}
 	}
 
+	sportSummaries := buildSportRatingSummaries(sportRatings, history)
+	sportKey := NormalizeSport(sport)
+
+	var board []LeaderboardEntry
+	if sportKey == "" {
+		board, err = s.GetLeaderboard(ctx)
+	} else {
+		board, err = s.GetLeaderboardBySport(ctx, sportKey)
+	}
+	if err != nil {
+		return PlayerProfile{}, err
+	}
+
 	var rank int
 	var stats PlayerStats
-	for _, entry := range leaderboard {
+	for _, entry := range board {
 		if entry.Player.ID == player.ID {
 			rank = entry.Rank
 			stats = entry.Stats
@@ -136,10 +200,16 @@ func (s *Service) GetPublicProfileByHandle(ctx context.Context, handle string) (
 		}
 	}
 
+	if sportKey != "" {
+		player.Elo = effectiveSportElo(player, sportKey, sportRatings)
+		history = filterHistoryBySport(history, sportKey)
+	}
+
 	return PlayerProfile{
 		Rank:          rank,
 		Player:        player,
 		Stats:         stats,
+		SportRatings:  sportSummaries,
 		RatingHistory: history,
 	}, nil
 }
@@ -186,6 +256,10 @@ func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput
 			return TournamentDetail{}, err
 		}
 		players = append(players, p)
+	}
+
+	if err := s.applySportRatings(ctx, players, NormalizeSport(sport)); err != nil {
+		return TournamentDetail{}, err
 	}
 
 	if in.SeedByElo {
@@ -250,6 +324,9 @@ func (s *Service) GetTournamentDetail(ctx context.Context, tournamentID string) 
 	}
 	matches, err := s.store.ListMatchesByTournament(ctx, tournamentID)
 	if err != nil {
+		return TournamentDetail{}, err
+	}
+	if err := s.applySportRatings(ctx, players, NormalizeSport(t.Sport)); err != nil {
 		return TournamentDetail{}, err
 	}
 	return buildTournamentDetail(t, players, matches), nil
@@ -341,25 +418,54 @@ func (s *Service) applyMatchMutation(
 			return err
 		}
 
+		sportKey := NormalizeSport(tournament.Sport)
+		ratingsA, err := repo.GetPlayerSportRatings(ctx, playerA.ID)
+		if err != nil {
+			return err
+		}
+		ratingsB, err := repo.GetPlayerSportRatings(ctx, playerB.ID)
+		if err != nil {
+			return err
+		}
+		sportEloA := effectiveSportElo(playerA, sportKey, ratingsA)
+		sportEloB := effectiveSportElo(playerB, sportKey, ratingsB)
+
+		now := s.now()
 		outcomeA := domain.OutcomeFromScore(match.ScoreA, match.ScoreB)
 		changeA, changeB, err := domain.CalculateElo(
 			match.ID,
 			playerA.ID,
 			playerB.ID,
-			playerA.Elo,
-			playerB.Elo,
+			sportEloA,
+			sportEloB,
 			outcomeA,
 			tournament.KFactor,
-			s.now(),
+			now,
 		)
 		if err != nil {
 			return err
 		}
 
-		if err := repo.UpdatePlayerElo(ctx, playerA.ID, changeA.RatingAfter); err != nil {
+		if err := repo.UpsertPlayerSportRating(ctx, SportRating{
+			PlayerID:  playerA.ID,
+			Sport:     sportKey,
+			Elo:       changeA.RatingAfter,
+			UpdatedAt: now,
+		}); err != nil {
 			return err
 		}
-		if err := repo.UpdatePlayerElo(ctx, playerB.ID, changeB.RatingAfter); err != nil {
+		if err := repo.UpsertPlayerSportRating(ctx, SportRating{
+			PlayerID:  playerB.ID,
+			Sport:     sportKey,
+			Elo:       changeB.RatingAfter,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := repo.UpdatePlayerElo(ctx, playerA.ID, playerA.Elo+changeA.Delta); err != nil {
+			return err
+		}
+		if err := repo.UpdatePlayerElo(ctx, playerB.ID, playerB.Elo+changeB.Delta); err != nil {
 			return err
 		}
 		if err := repo.InsertRatingChange(ctx, tournament.ID, changeA); err != nil {
@@ -427,6 +533,117 @@ func (s *Service) checkCompletion(
 	return TournamentStatusCompleted, winnerID, true, nil
 }
 
+// NormalizeSport produces the canonical lowercase single-spaced key for a sport name.
+func NormalizeSport(raw string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
+}
+
+func effectiveSportElo(player Player, sportKey string, ratings []SportRating) int {
+	for _, r := range ratings {
+		if r.Sport == sportKey {
+			return r.Elo
+		}
+	}
+	if len(ratings) == 0 {
+		return player.Elo
+	}
+	return domain.DefaultRating
+}
+
+func (s *Service) applySportRatings(ctx context.Context, players []Player, sportKey string) error {
+	if sportKey == "" {
+		return nil
+	}
+	for i := range players {
+		ratings, err := s.store.GetPlayerSportRatings(ctx, players[i].ID)
+		if err != nil {
+			return err
+		}
+		players[i].Elo = effectiveSportElo(players[i], sportKey, ratings)
+	}
+	return nil
+}
+
+func filterHistoryBySport(history []RatingHistoryEntry, sportKey string) []RatingHistoryEntry {
+	out := []RatingHistoryEntry{}
+	for _, entry := range history {
+		if NormalizeSport(entry.Sport) == sportKey {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func accumulatePlayerStats(history []RatingHistoryEntry) map[string]PlayerStats {
+	acc := make(map[string]*PlayerStats)
+	for _, entry := range history {
+		st, ok := acc[entry.PlayerID]
+		if !ok {
+			st = &PlayerStats{}
+			acc[entry.PlayerID] = st
+		}
+		recordOutcome(st, entry.Outcome)
+	}
+	out := make(map[string]PlayerStats, len(acc))
+	for k, st := range acc {
+		finalizeStats(st)
+		out[k] = *st
+	}
+	return out
+}
+
+func buildSportRatingSummaries(ratings []SportRating, history []RatingHistoryEntry) []SportRatingSummary {
+	bySport := make(map[string]*PlayerStats, len(ratings))
+	for _, entry := range history {
+		key := NormalizeSport(entry.Sport)
+		st, ok := bySport[key]
+		if !ok {
+			st = &PlayerStats{}
+			bySport[key] = st
+		}
+		recordOutcome(st, entry.Outcome)
+	}
+
+	summaries := make([]SportRatingSummary, len(ratings))
+	for i, r := range ratings {
+		var st PlayerStats
+		if existing, ok := bySport[r.Sport]; ok {
+			finalizeStats(existing)
+			st = *existing
+		}
+		summaries[i] = SportRatingSummary{
+			Sport: r.Sport,
+			Elo:   r.Elo,
+			Stats: st,
+		}
+	}
+	slices.SortFunc(summaries, func(a, b SportRatingSummary) int {
+		if c := cmp.Compare(b.Elo, a.Elo); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Sport, b.Sport)
+	})
+	return summaries
+}
+
+func recordOutcome(st *PlayerStats, outcome domain.Outcome) {
+	st.Played++
+	switch outcome {
+	case domain.OutcomeWin:
+		st.Wins++
+	case domain.OutcomeDraw:
+		st.Draws++
+	case domain.OutcomeLoss:
+		st.Losses++
+	}
+}
+
+func finalizeStats(st *PlayerStats) {
+	if st.Played > 0 {
+		st.WinRate = float64(st.Wins) / float64(st.Played)
+	}
+}
+
 func normalizeHandle(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
@@ -449,40 +666,17 @@ func extractPlayerIDs(players []Player) []string {
 }
 
 func buildLeaderboard(players []Player, history []RatingHistoryEntry) []LeaderboardEntry {
-	statsByPlayer := make(map[string]*PlayerStats, len(players))
-	for _, entry := range history {
-		st, ok := statsByPlayer[entry.PlayerID]
-		if !ok {
-			st = &PlayerStats{}
-			statsByPlayer[entry.PlayerID] = st
-		}
-		st.Played++
-		switch entry.Outcome {
-		case domain.OutcomeWin:
-			st.Wins++
-		case domain.OutcomeDraw:
-			st.Draws++
-		case domain.OutcomeLoss:
-			st.Losses++
-		}
-	}
+	statsByPlayer := accumulatePlayerStats(history)
 
 	sorted := slices.Clone(players)
 	sortPlayersByElo(sorted)
 
 	board := make([]LeaderboardEntry, len(sorted))
 	for i, p := range sorted {
-		var st PlayerStats
-		if existing, ok := statsByPlayer[p.ID]; ok {
-			st = *existing
-			if st.Played > 0 {
-				st.WinRate = float64(st.Wins) / float64(st.Played)
-			}
-		}
 		board[i] = LeaderboardEntry{
 			Rank:   i + 1,
 			Player: p,
-			Stats:  st,
+			Stats:  statsByPlayer[p.ID],
 		}
 	}
 	return board

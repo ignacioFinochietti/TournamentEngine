@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS rating_history (
     UNIQUE(match_id, player_id)
 );
 
+CREATE TABLE IF NOT EXISTS player_sport_ratings (
+    player_id  TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    sport      TEXT NOT NULL,
+    elo        INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (player_id, sport)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tournament_players_seed
     ON tournament_players(tournament_id, seed);
 
@@ -71,3 +79,6 @@ CREATE INDEX IF NOT EXISTS idx_matches_tournament_order
 
 CREATE INDEX IF NOT EXISTS idx_rating_history_player
     ON rating_history(player_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_player_sport_ratings_sport_elo
+    ON player_sport_ratings(sport, elo DESC);

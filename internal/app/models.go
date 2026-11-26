@@ -42,10 +42,26 @@ type TournamentDetail struct {
 	GroupStandings map[string][]domain.Standing
 }
 
+// SportRating persists a player's independent Elo rating for a specific normalized sport.
+type SportRating struct {
+	PlayerID  string
+	Sport     string
+	Elo       int
+	UpdatedAt time.Time
+}
+
+// SportRatingSummary aggregates a player's Elo rating and match record within one sport.
+type SportRatingSummary struct {
+	Sport string
+	Elo   int
+	Stats PlayerStats
+}
+
 // RatingHistoryEntry represents a persisted Elo rating mutation linked to a tournament and match.
 type RatingHistoryEntry struct {
 	ID           int64
 	TournamentID string
+	Sport        string
 	domain.RatingChange
 }
 
@@ -70,6 +86,7 @@ type PlayerProfile struct {
 	Rank          int
 	Player        Player
 	Stats         PlayerStats
+	SportRatings  []SportRatingSummary
 	RatingHistory []RatingHistoryEntry
 }
 

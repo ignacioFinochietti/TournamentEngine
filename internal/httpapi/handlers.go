@@ -71,6 +71,7 @@ type ratingChangeDTO struct {
 type ratingHistoryEntryDTO struct {
 	ID           int64     `json:"id"`
 	TournamentID string    `json:"tournament_id"`
+	Sport        string    `json:"sport"`
 	PlayerID     string    `json:"player_id"`
 	OpponentID   string    `json:"opponent_id"`
 	MatchID      string    `json:"match_id"`
@@ -81,10 +82,17 @@ type ratingHistoryEntryDTO struct {
 	RecordedAt   time.Time `json:"recorded_at"`
 }
 
+type sportRatingSummaryDTO struct {
+	Sport string         `json:"sport"`
+	Elo   int            `json:"elo"`
+	Stats playerStatsDTO `json:"stats"`
+}
+
 type playerProfileDTO struct {
 	Rank          int                     `json:"rank"`
 	Player        playerDTO               `json:"player"`
 	Stats         playerStatsDTO          `json:"stats"`
+	SportRatings  []sportRatingSummaryDTO `json:"sport_ratings"`
 	RatingHistory []ratingHistoryEntryDTO `json:"rating_history"`
 }
 
@@ -194,16 +202,26 @@ func (s *server) handleGetPlayer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleGetPublicProfile(w http.ResponseWriter, r *http.Request) {
-	profile, err := s.svc.GetPublicProfileByHandle(r.Context(), r.PathValue("handle"))
+	sport := r.URL.Query().Get("sport")
+	profile, err := s.svc.GetPublicProfileByHandleForSport(r.Context(), r.PathValue("handle"), sport)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	sportRatings := make([]sportRatingSummaryDTO, len(profile.SportRatings))
+	for i, sr := range profile.SportRatings {
+		sportRatings[i] = sportRatingSummaryDTO{
+			Sport: sr.Sport,
+			Elo:   sr.Elo,
+			Stats: toPlayerStatsDTO(sr.Stats),
+		}
 	}
 	history := make([]ratingHistoryEntryDTO, len(profile.RatingHistory))
 	for i, h := range profile.RatingHistory {
 		history[i] = ratingHistoryEntryDTO{
 			ID:           h.ID,
 			TournamentID: h.TournamentID,
+			Sport:        h.Sport,
 			PlayerID:     h.PlayerID,
 			OpponentID:   h.OpponentID,
 			MatchID:      h.MatchID,
@@ -218,12 +236,13 @@ func (s *server) handleGetPublicProfile(w http.ResponseWriter, r *http.Request) 
 		Rank:          profile.Rank,
 		Player:        toPlayerDTO(profile.Player),
 		Stats:         toPlayerStatsDTO(profile.Stats),
+		SportRatings:  sportRatings,
 		RatingHistory: history,
 	})
 }
 
 func (s *server) handleGetLeaderboard(w http.ResponseWriter, r *http.Request) {
-	board, err := s.svc.GetLeaderboard(r.Context())
+	board, err := s.svc.GetLeaderboardBySport(r.Context(), r.URL.Query().Get("sport"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -237,6 +256,18 @@ func (s *server) handleGetLeaderboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *server) handleListSports(w http.ResponseWriter, r *http.Request) {
+	sports, err := s.svc.ListSports(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if sports == nil {
+		sports = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sports": sports})
 }
 
 func (s *server) handleCreateTournament(w http.ResponseWriter, r *http.Request) {

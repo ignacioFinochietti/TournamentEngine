@@ -95,12 +95,18 @@ paths:
           $ref: "#/components/responses/NotFound"
   /api/v1/profiles/{handle}:
     get:
-      summary: Shareable public player profile with rank, stats, and Elo history
+      summary: Shareable public player profile with rank, stats, sport breakdown, and Elo history
       operationId: getPublicProfile
       parameters:
         - name: handle
           in: path
           required: true
+          schema:
+            type: string
+        - name: sport
+          in: query
+          required: false
+          description: Optional sport filter scoping rank, Elo, stats, and rating history
           schema:
             type: string
       responses:
@@ -114,8 +120,15 @@ paths:
           $ref: "#/components/responses/NotFound"
   /api/v1/leaderboard:
     get:
-      summary: Live global Elo leaderboard
+      summary: Live global or per-sport Elo leaderboard
       operationId: getLeaderboard
+      parameters:
+        - name: sport
+          in: query
+          required: false
+          description: Optional sport filter returning rankings isolated to that sport
+          schema:
+            type: string
       responses:
         "200":
           description: Ranked leaderboard entries
@@ -129,6 +142,23 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/LeaderboardEntry"
+  /api/v1/sports:
+    get:
+      summary: List distinct normalized sports registered in tournaments or ratings
+      operationId: listSports
+      responses:
+        "200":
+          description: Distinct sport keys ordered alphabetically
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sports]
+                properties:
+                  sports:
+                    type: array
+                    items:
+                      type: string
   /api/v1/tournaments:
     get:
       summary: List tournaments newest first
@@ -371,12 +401,14 @@ components:
           format: date-time
     RatingHistoryEntry:
       type: object
-      required: [id, tournament_id, player_id, opponent_id, match_id, rating_before, rating_after, delta, outcome, recorded_at]
+      required: [id, tournament_id, sport, player_id, opponent_id, match_id, rating_before, rating_after, delta, outcome, recorded_at]
       properties:
         id:
           type: integer
           format: int64
         tournament_id:
+          type: string
+        sport:
           type: string
         player_id:
           type: string
@@ -396,9 +428,19 @@ components:
         recorded_at:
           type: string
           format: date-time
+    SportRatingSummary:
+      type: object
+      required: [sport, elo, stats]
+      properties:
+        sport:
+          type: string
+        elo:
+          type: integer
+        stats:
+          $ref: "#/components/schemas/PlayerStats"
     PlayerProfile:
       type: object
-      required: [rank, player, stats, rating_history]
+      required: [rank, player, stats, sport_ratings, rating_history]
       properties:
         rank:
           type: integer
@@ -406,6 +448,10 @@ components:
           $ref: "#/components/schemas/Player"
         stats:
           $ref: "#/components/schemas/PlayerStats"
+        sport_ratings:
+          type: array
+          items:
+            $ref: "#/components/schemas/SportRatingSummary"
         rating_history:
           type: array
           items:

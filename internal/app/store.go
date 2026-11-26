@@ -13,6 +13,10 @@ type Repository interface {
 	GetPlayerByHandle(ctx context.Context, handle string) (Player, error)
 	ListPlayers(ctx context.Context) ([]Player, error)
 	UpdatePlayerElo(ctx context.Context, playerID string, newElo int) error
+	GetPlayerSportRatings(ctx context.Context, playerID string) ([]SportRating, error)
+	ListSportRatingsBySport(ctx context.Context, sport string) ([]SportRating, error)
+	UpsertPlayerSportRating(ctx context.Context, rating SportRating) error
+	ListDistinctSports(ctx context.Context) ([]string, error)
 
 	CreateTournament(ctx context.Context, t Tournament, playerIDs []string, matches []domain.Match) error
 	GetTournamentByID(ctx context.Context, id string) (Tournament, error)

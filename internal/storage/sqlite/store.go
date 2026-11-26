@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +160,103 @@ func (r *repo) UpdatePlayerElo(ctx context.Context, playerID string, newElo int)
 		return err
 	}
 	return requireUpdatedRow(res)
+}
+
+func (r *repo) GetPlayerSportRatings(ctx context.Context, playerID string) ([]app.SportRating, error) {
+	return r.listSportRatings(
+		ctx,
+		`SELECT player_id, sport, elo, updated_at
+		 FROM player_sport_ratings WHERE player_id = ? ORDER BY elo DESC, sport ASC`,
+		playerID,
+	)
+}
+
+func (r *repo) ListSportRatingsBySport(ctx context.Context, sport string) ([]app.SportRating, error) {
+	return r.listSportRatings(
+		ctx,
+		`SELECT player_id, sport, elo, updated_at
+		 FROM player_sport_ratings WHERE sport = ? ORDER BY elo DESC, player_id ASC`,
+		sport,
+	)
+}
+
+func (r *repo) listSportRatings(ctx context.Context, query string, args ...any) ([]app.SportRating, error) {
+	rows, err := r.q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	ratings := []app.SportRating{}
+	for rows.Next() {
+		var (
+			sr      app.SportRating
+			updated string
+		)
+		if err := rows.Scan(&sr.PlayerID, &sr.Sport, &sr.Elo, &updated); err != nil {
+			return nil, err
+		}
+		ts, err := parseTime(updated)
+		if err != nil {
+			return nil, err
+		}
+		sr.UpdatedAt = ts
+		ratings = append(ratings, sr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ratings, nil
+}
+
+func (r *repo) UpsertPlayerSportRating(ctx context.Context, rating app.SportRating) error {
+	_, err := r.q.ExecContext(
+		ctx,
+		`INSERT INTO player_sport_ratings (player_id, sport, elo, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(player_id, sport) DO UPDATE SET
+		     elo = excluded.elo,
+		     updated_at = excluded.updated_at`,
+		rating.PlayerID, rating.Sport, rating.Elo, formatTime(rating.UpdatedAt),
+	)
+	if err != nil {
+		return mapSQLiteErr(err)
+	}
+	return nil
+}
+
+func (r *repo) ListDistinctSports(ctx context.Context) ([]string, error) {
+	rows, err := r.q.QueryContext(
+		ctx,
+		`SELECT DISTINCT sport FROM player_sport_ratings
+		 UNION
+		 SELECT DISTINCT sport FROM tournaments`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if norm := app.NormalizeSport(raw); norm != "" {
+			seen[norm] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sports := make([]string, 0, len(seen))
+	for sport := range seen {
+		sports = append(sports, sport)
+	}
+	slices.Sort(sports)
+	return sports, nil
 }
 
 func (r *repo) CreateTournament(ctx context.Context, t app.Tournament, playerIDs []string, matches []domain.Match) error {
@@ -365,8 +463,12 @@ func (r *repo) InsertRatingChange(ctx context.Context, tournamentID string, chan
 func (r *repo) ListRatingHistoryByPlayer(ctx context.Context, playerID string) ([]app.RatingHistoryEntry, error) {
 	return r.listRatingHistory(
 		ctx,
-		`SELECT id, tournament_id, match_id, player_id, opponent_id, rating_before, rating_after, delta, outcome, recorded_at
-		 FROM rating_history WHERE player_id = ? ORDER BY id DESC`,
+		`SELECT rh.id, rh.tournament_id, t.sport, rh.match_id, rh.player_id, rh.opponent_id,
+		        rh.rating_before, rh.rating_after, rh.delta, rh.outcome, rh.recorded_at
+		 FROM rating_history rh
+		 JOIN tournaments t ON t.id = rh.tournament_id
+		 WHERE rh.player_id = ?
+		 ORDER BY rh.id DESC`,
 		playerID,
 	)
 }
@@ -374,8 +476,11 @@ func (r *repo) ListRatingHistoryByPlayer(ctx context.Context, playerID string) (
 func (r *repo) ListAllRatingHistory(ctx context.Context) ([]app.RatingHistoryEntry, error) {
 	return r.listRatingHistory(
 		ctx,
-		`SELECT id, tournament_id, match_id, player_id, opponent_id, rating_before, rating_after, delta, outcome, recorded_at
-		 FROM rating_history ORDER BY id ASC`,
+		`SELECT rh.id, rh.tournament_id, t.sport, rh.match_id, rh.player_id, rh.opponent_id,
+		        rh.rating_before, rh.rating_after, rh.delta, rh.outcome, rh.recorded_at
+		 FROM rating_history rh
+		 JOIN tournaments t ON t.id = rh.tournament_id
+		 ORDER BY rh.id ASC`,
 	)
 }
 
@@ -394,7 +499,7 @@ func (r *repo) listRatingHistory(ctx context.Context, query string, args ...any)
 			recorded string
 		)
 		if err := rows.Scan(
-			&e.ID, &e.TournamentID, &e.MatchID, &e.PlayerID, &e.OpponentID,
+			&e.ID, &e.TournamentID, &e.Sport, &e.MatchID, &e.PlayerID, &e.OpponentID,
 			&e.RatingBefore, &e.RatingAfter, &e.Delta, &outcome, &recorded,
 		); err != nil {
 			return nil, err

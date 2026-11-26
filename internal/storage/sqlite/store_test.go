@@ -366,3 +366,60 @@ func TestAtomicTransactionRollbackOnAdvanceConflict(t *testing.T) {
 		t.Fatalf("rating_history len = %d after rollback, want 0", len(history))
 	}
 }
+
+func TestPerSportRatingsPersistenceAndRollback(t *testing.T) {
+	ctx := context.Background()
+	store, dbPath := openTestStore(t)
+	svc := app.NewService(store)
+
+	alice, _ := svc.CreatePlayer(ctx, app.CreatePlayerInput{Handle: "alice", Name: "Alice"})
+	bob, _ := svc.CreatePlayer(ctx, app.CreatePlayerInput{Handle: "bob", Name: "Bob"})
+
+	f5, err := svc.CreateTournament(ctx, app.CreateTournamentInput{
+		Name:      "F5 Cup",
+		Sport:     "Football 5",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament f5 failed: %v", err)
+	}
+	m := f5.Matches[0]
+	_, _ = svc.ReportMatchResult(ctx, app.ReportMatchInput{TournamentID: f5.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerA, ScoreA: 2, ScoreB: 0})
+	_, _ = svc.ReportMatchResult(ctx, app.ReportMatchInput{TournamentID: f5.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerB, ScoreA: 2, ScoreB: 0})
+
+	// Rollback check: fail a subsequent tournament mutation after updating sport rating.
+	sentinelErr := errors.New("force sport rating rollback")
+	_ = store.InTx(ctx, func(repo app.Repository) error {
+		if err := repo.UpsertPlayerSportRating(ctx, app.SportRating{
+			PlayerID: alice.ID,
+			Sport:    "padel",
+			Elo:      1450,
+		}); err != nil {
+			t.Fatalf("UpsertPlayerSportRating failed: %v", err)
+		}
+		return sentinelErr
+	})
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	reopened, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	svc2 := app.NewService(reopened)
+	f5Board, err := svc2.GetLeaderboardBySport(ctx, "football 5")
+	if err != nil || len(f5Board) != 2 || f5Board[0].Player.ID != m.PlayerA {
+		t.Fatalf("expected persisted football 5 leaderboard, got %+v, err=%v", f5Board, err)
+	}
+	padelRatings, err := reopened.ListSportRatingsBySport(ctx, "padel")
+	if err != nil {
+		t.Fatalf("ListSportRatingsBySport failed: %v", err)
+	}
+	if len(padelRatings) != 0 {
+		t.Fatalf("expected rolled-back padel sport ratings, got %+v", padelRatings)
+	}
+}

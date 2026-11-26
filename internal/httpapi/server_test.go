@@ -348,3 +348,134 @@ func TestPlayersTournamentsMatchesAndProfilesEndToEnd(t *testing.T) {
 		t.Errorf("unknown profile status = %d, want 404", rec.Code)
 	}
 }
+
+func TestPerSportEndpoints(t *testing.T) {
+	h := setupTestServer(t)
+
+	createPlayer := func(handle, name string) string {
+		rec := doJSON(t, h, http.MethodPost, "/api/v1/players", map[string]any{
+			"handle": handle,
+			"name":   name,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("createPlayer(%s) status = %d (%s), want 201", handle, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		decodeBody(t, rec, &out)
+		return out.ID
+	}
+
+	p1 := createPlayer("nacho", "Nacho")
+	p2 := createPlayer("lucas", "Lucas")
+
+	// Play a Football 5 match (Nacho wins).
+	f5Rec := doJSON(t, h, http.MethodPost, "/api/v1/tournaments", map[string]any{
+		"name":       "F5 Night",
+		"sport":      "Football 5",
+		"format":     "single_elimination",
+		"player_ids": []string{p1, p2},
+	})
+	if f5Rec.Code != http.StatusCreated {
+		t.Fatalf("create f5 status = %d, want 201", f5Rec.Code)
+	}
+	var f5Detail struct {
+		Tournament struct {
+			ID string `json:"id"`
+		} `json:"tournament"`
+		Matches []struct {
+			ID      string `json:"id"`
+			PlayerA string `json:"player_a"`
+			PlayerB string `json:"player_b"`
+		} `json:"matches"`
+	}
+	decodeBody(t, f5Rec, &f5Detail)
+	f5URL := "/api/v1/tournaments/" + f5Detail.Tournament.ID + "/matches/" + f5Detail.Matches[0].ID + "/report"
+	sA, sB := 3, 0
+	if f5Detail.Matches[0].PlayerA != p1 {
+		sA, sB = 0, 3
+	}
+	_ = doJSON(t, h, http.MethodPost, f5URL, map[string]any{"reporter_id": p1, "score_a": sA, "score_b": sB})
+	_ = doJSON(t, h, http.MethodPost, f5URL, map[string]any{"reporter_id": p2, "score_a": sA, "score_b": sB})
+
+	// Play a Padel match (Lucas wins).
+	padRec := doJSON(t, h, http.MethodPost, "/api/v1/tournaments", map[string]any{
+		"name":       "Padel Night",
+		"sport":      "Padel",
+		"format":     "single_elimination",
+		"player_ids": []string{p1, p2},
+	})
+	if padRec.Code != http.StatusCreated {
+		t.Fatalf("create padel status = %d, want 201", padRec.Code)
+	}
+	var padDetail struct {
+		Tournament struct {
+			ID string `json:"id"`
+		} `json:"tournament"`
+		Matches []struct {
+			ID      string `json:"id"`
+			PlayerA string `json:"player_a"`
+		} `json:"matches"`
+	}
+	decodeBody(t, padRec, &padDetail)
+	padURL := "/api/v1/tournaments/" + padDetail.Tournament.ID + "/matches/" + padDetail.Matches[0].ID + "/report"
+	pA, pB := 0, 2
+	if padDetail.Matches[0].PlayerA == p2 {
+		pA, pB = 2, 0
+	}
+	_ = doJSON(t, h, http.MethodPost, padURL, map[string]any{"reporter_id": p1, "score_a": pA, "score_b": pB})
+	_ = doJSON(t, h, http.MethodPost, padURL, map[string]any{"reporter_id": p2, "score_a": pA, "score_b": pB})
+
+	// GET /api/v1/sports
+	sportsRec := doJSON(t, h, http.MethodGet, "/api/v1/sports", nil)
+	if sportsRec.Code != http.StatusOK {
+		t.Fatalf("sports status = %d, want 200", sportsRec.Code)
+	}
+	var sportsBody struct {
+		Sports []string `json:"sports"`
+	}
+	decodeBody(t, sportsRec, &sportsBody)
+	if len(sportsBody.Sports) != 2 || sportsBody.Sports[0] != "football 5" || sportsBody.Sports[1] != "padel" {
+		t.Fatalf("unexpected sports body: %+v", sportsBody)
+	}
+
+	// GET /api/v1/leaderboard?sport=padel
+	lbRec := doJSON(t, h, http.MethodGet, "/api/v1/leaderboard?sport=padel", nil)
+	if lbRec.Code != http.StatusOK {
+		t.Fatalf("padel leaderboard status = %d, want 200", lbRec.Code)
+	}
+	var lbBody struct {
+		Entries []struct {
+			Rank   int `json:"rank"`
+			Player struct {
+				Handle string `json:"handle"`
+				Elo    int    `json:"elo"`
+			} `json:"player"`
+		} `json:"entries"`
+	}
+	decodeBody(t, lbRec, &lbBody)
+	if len(lbBody.Entries) != 2 || lbBody.Entries[0].Player.Handle != "lucas" {
+		t.Fatalf("expected lucas #1 in padel leaderboard, got %+v", lbBody)
+	}
+
+	// GET /api/v1/profiles/nacho?sport=padel
+	profRec := doJSON(t, h, http.MethodGet, "/api/v1/profiles/nacho?sport=padel", nil)
+	if profRec.Code != http.StatusOK {
+		t.Fatalf("profile sport status = %d (%s), want 200", profRec.Code, profRec.Body.String())
+	}
+	var profBody struct {
+		Rank         int `json:"rank"`
+		SportRatings []struct {
+			Sport string `json:"sport"`
+			Elo   int    `json:"elo"`
+		} `json:"sport_ratings"`
+		RatingHistory []struct {
+			Sport string `json:"sport"`
+		} `json:"rating_history"`
+	}
+	decodeBody(t, profRec, &profBody)
+	if profBody.Rank != 2 || len(profBody.SportRatings) != 2 || len(profBody.RatingHistory) != 1 || profBody.RatingHistory[0].Sport != "Padel" {
+		t.Fatalf("unexpected sport profile response: %+v", profBody)
+	}
+}

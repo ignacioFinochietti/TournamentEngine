@@ -14,6 +14,7 @@ import (
 type stubState struct {
 	players           map[string]Player
 	byHandle          map[string]string
+	sportRatings      map[string]map[string]SportRating
 	tournaments       map[string]Tournament
 	tournamentOrder   []string
 	tournamentPlayers map[string][]string
@@ -27,6 +28,7 @@ func newStubState() stubState {
 	return stubState{
 		players:           make(map[string]Player),
 		byHandle:          make(map[string]string),
+		sportRatings:      make(map[string]map[string]SportRating),
 		tournaments:       make(map[string]Tournament),
 		tournamentPlayers: make(map[string][]string),
 		matches:           make(map[string]domain.Match),
@@ -39,6 +41,10 @@ func (s stubState) clone() stubState {
 	cp := newStubState()
 	maps.Copy(cp.players, s.players)
 	maps.Copy(cp.byHandle, s.byHandle)
+	for pid, bySport := range s.sportRatings {
+		cp.sportRatings[pid] = make(map[string]SportRating, len(bySport))
+		maps.Copy(cp.sportRatings[pid], bySport)
+	}
 	maps.Copy(cp.tournaments, s.tournaments)
 	cp.tournamentOrder = slices.Clone(s.tournamentOrder)
 	for k, v := range s.tournamentPlayers {
@@ -193,14 +199,92 @@ func (s *stubStore) UpdateMatch(_ context.Context, m domain.Match) error {
 }
 
 func (s *stubStore) InsertRatingChange(_ context.Context, tournamentID string, change domain.RatingChange) error {
+	sport := ""
+	if trn, ok := s.state.tournaments[tournamentID]; ok {
+		sport = trn.Sport
+	}
 	entry := RatingHistoryEntry{
 		ID:           s.state.nextHistoryID,
 		TournamentID: tournamentID,
+		Sport:        sport,
 		RatingChange: change,
 	}
 	s.state.nextHistoryID++
 	s.state.history = append(s.state.history, entry)
 	return nil
+}
+
+func (s *stubStore) GetPlayerSportRatings(_ context.Context, playerID string) ([]SportRating, error) {
+	bySport := s.state.sportRatings[playerID]
+	out := make([]SportRating, 0, len(bySport))
+	for _, r := range bySport {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b SportRating) int {
+		return cmpCompareStrings(a.Sport, b.Sport)
+	})
+	return out, nil
+}
+
+func (s *stubStore) ListSportRatingsBySport(_ context.Context, sport string) ([]SportRating, error) {
+	var out []SportRating
+	for _, bySport := range s.state.sportRatings {
+		if r, ok := bySport[sport]; ok {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b SportRating) int {
+		if b.Elo != a.Elo {
+			return b.Elo - a.Elo
+		}
+		return cmpCompareStrings(a.PlayerID, b.PlayerID)
+	})
+	return out, nil
+}
+
+func (s *stubStore) UpsertPlayerSportRating(_ context.Context, rating SportRating) error {
+	if _, ok := s.state.players[rating.PlayerID]; !ok {
+		return ErrNotFound
+	}
+	bySport, ok := s.state.sportRatings[rating.PlayerID]
+	if !ok {
+		bySport = make(map[string]SportRating)
+		s.state.sportRatings[rating.PlayerID] = bySport
+	}
+	bySport[rating.Sport] = rating
+	return nil
+}
+
+func (s *stubStore) ListDistinctSports(_ context.Context) ([]string, error) {
+	seen := make(map[string]struct{})
+	for _, bySport := range s.state.sportRatings {
+		for sport := range bySport {
+			if sport != "" {
+				seen[sport] = struct{}{}
+			}
+		}
+	}
+	for _, trn := range s.state.tournaments {
+		if norm := NormalizeSport(trn.Sport); norm != "" {
+			seen[norm] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for sport := range seen {
+		out = append(out, sport)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func cmpCompareStrings(a, b string) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 func (s *stubStore) ListRatingHistoryByPlayer(_ context.Context, playerID string) ([]RatingHistoryEntry, error) {
@@ -600,4 +684,149 @@ func TestGetTournamentDetail(t *testing.T) {
 			t.Fatalf("expected empty flat standings for groups format, got %+v", detail.Standings)
 		}
 	})
+}
+
+func TestPerSportEloIsolationAndSeeding(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(newStubStore())
+
+	alice, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "alice", Name: "Alice"})
+	bob, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "bob", Name: "Bob"})
+	carol, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "carol", Name: "Carol"})
+
+	// 1. Alice beats Bob in Football 5 -> only football 5 Elo moves.
+	f5, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "F5 Match",
+		Sport:     "  Football   5 ",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament f5 failed: %v", err)
+	}
+	f5Match := f5.Matches[0]
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: f5.Tournament.ID,
+		MatchID:      f5Match.ID,
+		ReporterID:   f5Match.PlayerA,
+		ScoreA:       3,
+		ScoreB:       1,
+	})
+	f5Out, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: f5.Tournament.ID,
+		MatchID:      f5Match.ID,
+		ReporterID:   f5Match.PlayerB,
+		ScoreA:       3,
+		ScoreB:       1,
+	})
+	if err != nil {
+		t.Fatalf("f5 confirm failed: %v", err)
+	}
+	if f5Out.RatingChanges[0].RatingAfter <= domain.DefaultRating {
+		t.Fatalf("expected Alice f5 Elo > 1200, got %+v", f5Out.RatingChanges[0])
+	}
+	aliceF5Elo := f5Out.RatingChanges[0].RatingAfter
+	bobF5Elo := f5Out.RatingChanges[1].RatingAfter
+
+	// 2. Padel starts completely fresh at 1200 (zero cross-sport leakage); Bob beats Alice in Padel.
+	padel, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Padel Match",
+		Sport:     "Padel",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{alice.ID, bob.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament padel failed: %v", err)
+	}
+	for _, p := range padel.Players {
+		if p.Elo != domain.DefaultRating {
+			t.Errorf("padel starting Elo for %s = %d, want %d (isolated from football 5)", p.Handle, p.Elo, domain.DefaultRating)
+		}
+	}
+	pm := padel.Matches[0]
+	// Force Bob as winner regardless of slot order.
+	sA, sB := 0, 2
+	if pm.PlayerA == bob.ID {
+		sA, sB = 2, 0
+	}
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: padel.Tournament.ID,
+		MatchID:      pm.ID,
+		ReporterID:   pm.PlayerA,
+		ScoreA:       sA,
+		ScoreB:       sB,
+	})
+	if _, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: padel.Tournament.ID,
+		MatchID:      pm.ID,
+		ReporterID:   pm.PlayerB,
+		ScoreA:       sA,
+		ScoreB:       sB,
+	}); err != nil {
+		t.Fatalf("padel confirm failed: %v", err)
+	}
+
+	// 3. Seeded Football 5 places Alice as seed #1 (higher f5 Elo), while seeded Padel places Bob as seed #1.
+	f5Next, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "F5 Cup 2",
+		Sport:     "football 5",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{carol.ID, bob.ID, alice.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament f5Next failed: %v", err)
+	}
+	if f5Next.Players[0].ID != alice.ID || f5Next.Players[0].Elo != aliceF5Elo {
+		t.Errorf("f5 top seed = %+v, want alice with Elo %d", f5Next.Players[0], aliceF5Elo)
+	}
+
+	padelNext, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Padel Cup 2",
+		Sport:     "PADEL",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{carol.ID, alice.ID, bob.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament padelNext failed: %v", err)
+	}
+	if padelNext.Players[0].ID != bob.ID || padelNext.Players[0].Elo <= domain.DefaultRating {
+		t.Errorf("padel top seed = %+v, want bob > %d", padelNext.Players[0], domain.DefaultRating)
+	}
+
+	// 4. Sport list, sport leaderboard, and sport profile breakdown isolate each sport.
+	sports, err := svc.ListSports(ctx)
+	if err != nil {
+		t.Fatalf("ListSports failed: %v", err)
+	}
+	if !slices.Equal(sports, []string{"football 5", "padel"}) {
+		t.Errorf("sports = %v, want [football 5 padel]", sports)
+	}
+
+	f5Board, err := svc.GetLeaderboardBySport(ctx, "Football 5")
+	if err != nil || len(f5Board) != 2 || f5Board[0].Player.ID != alice.ID || f5Board[1].Player.Elo != bobF5Elo {
+		t.Fatalf("unexpected f5 leaderboard: %+v, err=%v", f5Board, err)
+	}
+	padelBoard, err := svc.GetLeaderboardBySport(ctx, "padel")
+	if err != nil || len(padelBoard) != 2 || padelBoard[0].Player.ID != bob.ID {
+		t.Fatalf("unexpected padel leaderboard: %+v, err=%v", padelBoard, err)
+	}
+
+	aliceGlobal, err := svc.GetPublicProfileByHandle(ctx, "alice")
+	if err != nil {
+		t.Fatalf("GetPublicProfileByHandle failed: %v", err)
+	}
+	if len(aliceGlobal.SportRatings) != 2 {
+		t.Fatalf("expected 2 sport_ratings entries for alice, got %+v", aliceGlobal.SportRatings)
+	}
+
+	alicePadel, err := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
+	if err != nil {
+		t.Fatalf("GetPublicProfileByHandleForSport failed: %v", err)
+	}
+	if alicePadel.Rank != 2 || alicePadel.Stats.Played != 1 || alicePadel.Stats.Losses != 1 || len(alicePadel.RatingHistory) != 1 || alicePadel.RatingHistory[0].Sport != "Padel" {
+		t.Fatalf("unexpected alice padel profile: %+v", alicePadel)
+	}
 }
