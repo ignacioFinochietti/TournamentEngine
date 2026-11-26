@@ -1,0 +1,59 @@
+Objective: Tournament Engine MVP: pure Go domain core, transactional SQLite + REST/OpenAPI API, lightweight React/Vite UI | Branch: feat/tournament-engine-mvp | Delivery: ask-on-risk (forecast ~1,500 authored lines across 3 stages)
+Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Windows without gcc) | Engram mirror: pending (Engram MCP unavailable in this session)
+
+## Specs
+
+- **S1 — Generador de llaves / formatos**: "Arma eliminación directa (manejando byes cuando la cantidad de jugadores no es potencia de 2) o formato liga/grupos."
+- **S2 — Máquina de estados del partido**: "scheduled → reported → confirmed (con estado disputed si un jugador carga un resultado distinto al otro)."
+  - Assumption: An organizer `ResolveDispute` operation transitions `disputed → confirmed` with authoritative scores so brackets cannot deadlock.
+- **S3 — Avance automático de bracket**: "Al confirmarse un partido, en la misma transacción se promueve al ganador a la ronda siguiente y se actualiza su ranking sin tocar nada a mano."
+  - Stage 1 delivers pure deterministic `AdvanceWinner` and `CalculateElo` primitives; Stage 2 wraps them inside a single SQLite transaction.
+- **S4 — Cálculo de ranking real**: "Fórmula Elo (o DOTS/Wilks si lo llevás a gimnasio) con historial de variación por partido y perfil público compartible por jugador."
+  - Stage 1 implements pure Elo rating math and per-match `RatingChange` history; Stage 2/3 expose the public player profile.
+- **S5 — API REST + contrato OpenAPI + persistencia (Etapa 2)**: "la app, la estoy haciendo nativa para Android / ios, pero me gustaria tener algo que ademas tenga la logica para incorporarlo a otros sistemas" (Go + pure-Go SQLite transactional store + stdlib `net/http` REST API + `api/openapi.yaml` contract).
+- **S6 — Web UI liviana (Etapa 3)**: React + Vite UI for brackets/standings, match result reporting & confirmation, live Elo leaderboard, and shareable public player profile.
+- **Explicit Non-Goals (v2)**: Matchmaking queue by Elo, seasons with soft reset and medals, real-time brackets via SSE/WebSockets, WhatsApp/Discord webhooks, full auth/OAuth.
+
+## Tasks
+
+- `T1` (`S4`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `pending commit SHA`) — Pure Elo rating calculator & per-match history (`domain/types.go`, `domain/errors.go`, `domain/elo.go`, `domain/elo_test.go`)
+- `T2` (`S2`, route: `inline` — single coherent domain package, sequential shared types, status: `pending`, commit: `—`) — Match reporting state machine & dispute resolution (`domain/match.go`, `domain/match_test.go`)
+- `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `pending`, commit: `—`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
+- `T4` (`S3, S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Transactional pure-Go SQLite repository & application use cases
+- `T5` (`S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract
+- `T6` (`S6`, route: `inline`, status: `pending`, commit: `—`) — Stage 3: Lightweight React + Vite UI
+
+## Log
+
+- **L1 (2026-11-26)** — Original user request:
+  > Me gustaria desarrollar este proyecto: Qué es (MVP de ~8 horas)
+  >
+  > Una plataforma (API + UI limpia) para crear torneos de fútbol 5, pádel, gaming —o incluso enchufarla después como módulo competitivo en tu app de récords de gimnasio— con armado automático de llaves, carga de resultados y tabla de ranking en vivo.
+  >
+  > El núcleo técnico (por qué suma fuerte en portfolio)
+  > Generador de llaves / formatos: Arma eliminación directa (manejando byes cuando la cantidad de jugadores no es potencia de 2) o formato liga/grupos.
+  > Máquina de estados del partido: scheduled → reported → confirmed (con estado disputed si un jugador carga un resultado distinto al otro).
+  > Avance automático de bracket: Al confirmarse un partido, en la misma transacción se promueve al ganador a la ronda siguiente y se actualiza su ranking sin tocar nada a mano.
+  > Cálculo de ranking real: Fórmula Elo (o DOTS/Wilks si lo llevás a gimnasio) con historial de variación por partido y perfil público compartible por jugador.
+  > Cómo escala en v2
+  > Matchmaking automático por cola según Elo.
+  > Temporadas (seasons) con soft reset y medallas.
+  > Bracket en tiempo real con SSE/WebSockets.
+  > Webhooks/bot a WhatsApp o Discord cuando te toca jugar.
+  >
+  > (Tip para esa otra sesión: arrancá escribiendo el generador de brackets y el cálculo de Elo en una carpeta domain/ pura con tests unitarios antes de tocar la base o la UI — en 2 horas tenés probado todo el corazón).
+  >
+  > Esto viene de otra conversaion
+
+- **L2 (2026-11-26)** — Mobile / multi-system integration constraint:
+  > Mira, la app, la estoy haciendo nativa para Android / ios, pero me gustaria tener algo que ademas tenga la logica para incorporarlo a otros sistemas
+
+- **L3 (2026-11-26)** — Architecture choice & workflow confirmation:
+  > Creo que me cierra mas el 2
+  > Dale, aplicamos gentle ia?
+  - Decision: Go pure `domain/` + transactional SQLite + stdlib `net/http` + `api/openapi.yaml` + lightweight React/Vite UI, executed under ODD (Gentle AI) with TDD and work-unit commits on `feat/tournament-engine-mvp`.
+
+- **T1 Evidence (2026-11-26)**:
+  - RED: `go test ./domain` failed to compile (`undefined: ExpectedScore`, `OutcomeFromScore`, `DefaultKFactor`).
+  - GREEN: Implemented `domain/types.go`, `domain/errors.go`, `domain/elo.go` (zero-sum integer rounding with `math.Round` + `deltaB = -deltaA`).
+  - Verified: `go test -v ./domain` PASS (5 tests, 19 subtests, 0 failures) & `go vet ./...` PASS (exit 0). Risk: `none`.
