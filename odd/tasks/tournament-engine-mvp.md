@@ -16,8 +16,8 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 
 ## Tasks
 
-- `T1` (`S4`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `pending commit SHA`) — Pure Elo rating calculator & per-match history (`domain/types.go`, `domain/errors.go`, `domain/elo.go`, `domain/elo_test.go`)
-- `T2` (`S2`, route: `inline` — single coherent domain package, sequential shared types, status: `pending`, commit: `—`) — Match reporting state machine & dispute resolution (`domain/match.go`, `domain/match_test.go`)
+- `T1` (`S4`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `768f377`) — Pure Elo rating calculator & per-match history (`domain/types.go`, `domain/errors.go`, `domain/elo.go`, `domain/elo_test.go`)
+- `T2` (`S2`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `pending commit SHA`) — Match reporting state machine & dispute resolution (`domain/match.go`, `domain/match_test.go`)
 - `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `pending`, commit: `—`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
 - `T4` (`S3, S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Transactional pure-Go SQLite repository & application use cases
 - `T5` (`S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract
@@ -56,4 +56,9 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - **T1 Evidence (2026-11-26)**:
   - RED: `go test ./domain` failed to compile (`undefined: ExpectedScore`, `OutcomeFromScore`, `DefaultKFactor`).
   - GREEN: Implemented `domain/types.go`, `domain/errors.go`, `domain/elo.go` (zero-sum integer rounding with `math.Round` + `deltaB = -deltaA`).
-  - Verified: `go test -v ./domain` PASS (5 tests, 19 subtests, 0 failures) & `go vet ./...` PASS (exit 0). Risk: `none`.
+  - Verified: `go test -v ./domain` PASS (5 tests, 19 subtests, 0 failures) & `go vet ./...` PASS (exit 0). Commit: `768f377`. Risk: `none`.
+
+- **T2 Evidence (2026-11-26)**:
+  - RED: `go test ./domain` failed to compile (`undefined: ReportResult`, `ResolveDispute`).
+  - GREEN: Implemented `domain/match.go` and match sentinel errors in `domain/errors.go` covering `scheduled → reported → confirmed / disputed` and `ResolveDispute`.
+  - Verified: `go test -v ./domain` PASS (9 tests, 43 subtests total across `elo_test.go` and `match_test.go`, 0 failures) & `go vet ./...` PASS (exit 0). Risk: `none`.
