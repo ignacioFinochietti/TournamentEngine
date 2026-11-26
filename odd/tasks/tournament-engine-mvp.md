@@ -18,7 +18,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 
 - `T1` (`S4`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `768f377`) — Pure Elo rating calculator & per-match history (`domain/types.go`, `domain/errors.go`, `domain/elo.go`, `domain/elo_test.go`)
 - `T2` (`S2`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `dcbd466`) — Match reporting state machine & dispute resolution (`domain/match.go`, `domain/match_test.go`)
-- `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `pending commit SHA`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
+- `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `d8c05a8`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
 - `T4` (`S3, S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Transactional pure-Go SQLite repository & application use cases
 - `T5` (`S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract
 - `T6` (`S6`, route: `inline`, status: `pending`, commit: `—`) — Stage 3: Lightweight React + Vite UI
@@ -66,4 +66,5 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - **T3 Evidence (2026-11-26)**:
   - RED: `go test ./domain` failed to compile (`undefined: GenerateSingleElimination`, `AdvanceWinner`).
   - GREEN: Implemented `domain/bracket.go`, bracket/league sentinel errors in `domain/errors.go`, and `README.md`.
-  - Verified: `go test -v -cover ./...` PASS (`tournament-engine/domain`, 15 top-level tests / 71 subtests, 94.3% statement coverage) & `go vet ./...` PASS (exit 0). Stage 1 Risk: `none` (pure greenfield zero-dependency domain package with unit tests; no persisted data, auth/security, external consumers, concurrency, or environment/deploy changes).
+  - Verified: `go test -v -cover ./...` PASS (`tournament-engine/domain`, 15 top-level tests / 71 subtests, 94.3% statement coverage) & `go vet ./...` PASS (exit 0). Commit: `d8c05a8`. Stage 1 Risk: `none` (pure greenfield zero-dependency domain package with unit tests; no persisted data, auth/security, external consumers, concurrency, or environment/deploy changes).
+  - Stage 1 running authored lines on `feat/tournament-engine-mvp` (diff vs `main` at `d8c05a8`): 1,891 insertions across 10 files (Stage 1 complete; Stage 2 `T4`–`T5` and Stage 3 `T6` pending user go-ahead).
