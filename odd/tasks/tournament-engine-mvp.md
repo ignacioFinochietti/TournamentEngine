@@ -12,6 +12,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
   - Stage 1 implements pure Elo rating math and per-match `RatingChange` history; Stage 2/3 expose the public player profile.
 - **S5 — API REST + contrato OpenAPI + persistencia (Etapa 2)**: "la app, la estoy haciendo nativa para Android / ios, pero me gustaria tener algo que ademas tenga la logica para incorporarlo a otros sistemas" (Go + pure-Go SQLite transactional store + stdlib `net/http` REST API + `api/openapi.yaml` contract).
 - **S6 — Web UI liviana (Etapa 3)**: React + Vite UI for brackets/standings, match result reporting & confirmation, live Elo leaderboard, and shareable public player profile.
+- **S7 — Separación de Elo por deporte**: "Podriamos sumar una por separacion de deporte por las dudas" (independent per-sport Elo ratings stored in `player_sport_ratings`, sport-isolated tournament seeding & match rating updates, `GET /api/v1/sports`, `?sport=` filtering on leaderboard and public player profile, and per-sport breakdown on player profile UI while preserving backwards-compatible global Elo).
 - **Explicit Non-Goals (v2)**: Matchmaking queue by Elo, seasons with soft reset and medals, real-time brackets via SSE/WebSockets, WhatsApp/Discord webhooks, full auth/OAuth.
 
 ## Tasks
@@ -22,6 +23,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - `T4` (`S3, S4, S5`, route: `inline`, status: `done`, commit: `2a20b37`) — Stage 2: Transactional pure-Go SQLite repository & application use cases (`go.mod`, `go.sum`, `internal/app/*`, `internal/storage/sqlite/*`)
 - `T5` (`S4, S5`, route: `inline`, status: `done`, commit: `f830033`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract (`api/*`, `internal/httpapi/*`, `cmd/server/main.go`, `README.md`)
 - `T6` (`S6`, route: `inline`, status: `done`, commit: `3ecbe7d, 5e99473`) — Stage 3: Lightweight React + Vite UI (`web/*`, `README.md`)
+- `T7` (`S7`, route: `inline`, status: `done`, commit: `438ee02, 1299d38`) — Independent per-sport Elo ratings, API filtering, and UI sport breakdown (`internal/app/*`, `internal/storage/sqlite/*`, `internal/httpapi/*`, `api/openapi.yaml`, `web/*`, `README.md`)
 
 ## Log
 
@@ -97,3 +99,15 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
   - Verifier commands: `npm.cmd run typecheck` PASS (exit `0`), `vitest.cmd run --configLoader runner` PASS (`3` files, `13/13` tests), `vite.cmd build --configLoader runner` PASS (`39` modules, `721ms`), `go test -count=1 ./...` PASS, `go vet ./...` PASS. (Read-only sandbox restricted default Vite temp bundle writes under `web/node_modules/.vite-temp/`, so Vitest/Vite used `--configLoader runner`; standard `npm.cmd run test` and `npm.cmd run build` also passed directly in parent workspace.)
   - Stage 3 Risk summary: `Risk: item 5 (new external npm dependencies in web/)`.
   - Final MVP running lines on `feat/tournament-engine-mvp` vs `main` (`main..5e99473`): `9,009` insertions across `46` authored files (`11,356` insertions across `48` files including `go.sum` and `web/package-lock.json`). All 3 stages complete on `feat/tournament-engine-mvp`.
+
+- **L4 (2026-11-26)** — Per-sport Elo separation request (on branch `feat/per-sport-elo`):
+  > Podriamos sumar una por separacion de deporte por las dudas
+
+- **T7 Evidence (2026-11-26)**:
+  - RED: `go test -count=1 ./...` failed compilation after adding `TestPerSportEloIsolationAndSeeding`, `TestPerSportRatingsPersistenceAndRollback`, and `TestPerSportEndpoints`; `npm.cmd run test` failed `supports listSports and optional sport query filters on leaderboard and profile` (`api.listSports is not a function`).
+  - GREEN (`438ee02`, `1299d38`): Added `player_sport_ratings` SQLite table + idempotent index, `NormalizeSport` & `effectiveSportElo` isolation in `internal/app`, `GET /api/v1/sports` + `?sport=` query support in `internal/httpapi` & `api/openapi.yaml`, and sport filter / profile breakdown in `web/` + `README.md`.
+  - Verified: `go test -count=1 -cover ./...` PASS (`domain` `94.3%`, `internal/app` `78.1%`, `internal/httpapi` `87.4%`, `internal/storage/sqlite` `68.0%`), `go vet ./...` PASS (exit `0`), `go build ./cmd/server` PASS (exit `0`), `npm.cmd run test` PASS (`3` files, `14/14` tests), `npm.cmd run typecheck` PASS (exit `0`), and `npm.cmd run build` PASS (`39` modules, `707ms`). Risk: `item 3 (shared service, SQLite schema, and REST/OpenAPI contracts)`.
+
+- **Per-Sport Elo Independent Verification (2026-11-26)**:
+  - Verifier (`research`, read-only, diff `ae4bccc..1299d38`): **S7 PASS**, **S1–S6 regression PASS**, `Blockers: none`; confirmed `0` files changed under `domain/`, clean English artifacts, zero `Co-Authored-By` trailers, strict OpenAPI/Web contract parity, `go test -count=1 ./...` PASS, `go vet ./...` PASS, `npm.cmd run typecheck` PASS, `vitest.cmd run --configLoader runner` PASS (`14/14`), and `vite.cmd build --configLoader runner` PASS (`39` modules).
+  - Risk summary: `Risk: item 3 (shared service, SQLite schema, and REST/OpenAPI contracts)`.
