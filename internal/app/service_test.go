@@ -1,0 +1,603 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"tournament-engine/domain"
+)
+
+type stubState struct {
+	players           map[string]Player
+	byHandle          map[string]string
+	tournaments       map[string]Tournament
+	tournamentOrder   []string
+	tournamentPlayers map[string][]string
+	matches           map[string]domain.Match
+	tournamentMatches map[string][]string
+	history           []RatingHistoryEntry
+	nextHistoryID     int64
+}
+
+func newStubState() stubState {
+	return stubState{
+		players:           make(map[string]Player),
+		byHandle:          make(map[string]string),
+		tournaments:       make(map[string]Tournament),
+		tournamentPlayers: make(map[string][]string),
+		matches:           make(map[string]domain.Match),
+		tournamentMatches: make(map[string][]string),
+		nextHistoryID:     1,
+	}
+}
+
+func (s stubState) clone() stubState {
+	cp := newStubState()
+	maps.Copy(cp.players, s.players)
+	maps.Copy(cp.byHandle, s.byHandle)
+	maps.Copy(cp.tournaments, s.tournaments)
+	cp.tournamentOrder = slices.Clone(s.tournamentOrder)
+	for k, v := range s.tournamentPlayers {
+		cp.tournamentPlayers[k] = slices.Clone(v)
+	}
+	maps.Copy(cp.matches, s.matches)
+	for k, v := range s.tournamentMatches {
+		cp.tournamentMatches[k] = slices.Clone(v)
+	}
+	cp.history = slices.Clone(s.history)
+	cp.nextHistoryID = s.nextHistoryID
+	return cp
+}
+
+type stubStore struct {
+	state           stubState
+	failUpdateEloOn string
+}
+
+func newStubStore() *stubStore {
+	return &stubStore{state: newStubState()}
+}
+
+func (s *stubStore) InTx(ctx context.Context, fn func(repo Repository) error) error {
+	snapshot := s.state.clone()
+	if err := fn(s); err != nil {
+		s.state = snapshot
+		return err
+	}
+	return nil
+}
+
+func (s *stubStore) CreatePlayer(_ context.Context, p Player) error {
+	if _, exists := s.state.byHandle[p.Handle]; exists {
+		return ErrConflict
+	}
+	s.state.players[p.ID] = p
+	s.state.byHandle[p.Handle] = p.ID
+	return nil
+}
+
+func (s *stubStore) GetPlayerByID(_ context.Context, id string) (Player, error) {
+	p, ok := s.state.players[id]
+	if !ok {
+		return Player{}, ErrNotFound
+	}
+	return p, nil
+}
+
+func (s *stubStore) GetPlayerByHandle(_ context.Context, handle string) (Player, error) {
+	id, ok := s.state.byHandle[handle]
+	if !ok {
+		return Player{}, ErrNotFound
+	}
+	return s.state.players[id], nil
+}
+
+func (s *stubStore) ListPlayers(_ context.Context) ([]Player, error) {
+	out := make([]Player, 0, len(s.state.players))
+	for _, p := range s.state.players {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (s *stubStore) UpdatePlayerElo(_ context.Context, playerID string, newElo int) error {
+	if s.failUpdateEloOn == playerID {
+		return errors.New("simulated elo persistence failure")
+	}
+	p, ok := s.state.players[playerID]
+	if !ok {
+		return ErrNotFound
+	}
+	p.Elo = newElo
+	s.state.players[playerID] = p
+	return nil
+}
+
+func (s *stubStore) CreateTournament(_ context.Context, t Tournament, playerIDs []string, matches []domain.Match) error {
+	s.state.tournaments[t.ID] = t
+	s.state.tournamentOrder = append(s.state.tournamentOrder, t.ID)
+	s.state.tournamentPlayers[t.ID] = slices.Clone(playerIDs)
+	for _, m := range matches {
+		s.state.matches[m.ID] = m
+		s.state.tournamentMatches[t.ID] = append(s.state.tournamentMatches[t.ID], m.ID)
+	}
+	return nil
+}
+
+func (s *stubStore) GetTournamentByID(_ context.Context, id string) (Tournament, error) {
+	t, ok := s.state.tournaments[id]
+	if !ok {
+		return Tournament{}, ErrNotFound
+	}
+	return t, nil
+}
+
+func (s *stubStore) ListTournaments(_ context.Context) ([]Tournament, error) {
+	out := make([]Tournament, 0, len(s.state.tournamentOrder))
+	for i := len(s.state.tournamentOrder) - 1; i >= 0; i-- {
+		out = append(out, s.state.tournaments[s.state.tournamentOrder[i]])
+	}
+	return out, nil
+}
+
+func (s *stubStore) UpdateTournamentStatus(_ context.Context, tournamentID, status, winnerID string) error {
+	t, ok := s.state.tournaments[tournamentID]
+	if !ok {
+		return ErrNotFound
+	}
+	t.Status = status
+	t.WinnerID = winnerID
+	s.state.tournaments[tournamentID] = t
+	return nil
+}
+
+func (s *stubStore) ListTournamentPlayers(_ context.Context, tournamentID string) ([]Player, error) {
+	ids, ok := s.state.tournamentPlayers[tournamentID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]Player, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, s.state.players[id])
+	}
+	return out, nil
+}
+
+func (s *stubStore) GetMatchByID(_ context.Context, matchID string) (domain.Match, error) {
+	m, ok := s.state.matches[matchID]
+	if !ok {
+		return domain.Match{}, ErrNotFound
+	}
+	return m, nil
+}
+
+func (s *stubStore) ListMatchesByTournament(_ context.Context, tournamentID string) ([]domain.Match, error) {
+	ids := s.state.tournamentMatches[tournamentID]
+	out := make([]domain.Match, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, s.state.matches[id])
+	}
+	return out, nil
+}
+
+func (s *stubStore) UpdateMatch(_ context.Context, m domain.Match) error {
+	if _, ok := s.state.matches[m.ID]; !ok {
+		return ErrNotFound
+	}
+	s.state.matches[m.ID] = m
+	return nil
+}
+
+func (s *stubStore) InsertRatingChange(_ context.Context, tournamentID string, change domain.RatingChange) error {
+	entry := RatingHistoryEntry{
+		ID:           s.state.nextHistoryID,
+		TournamentID: tournamentID,
+		RatingChange: change,
+	}
+	s.state.nextHistoryID++
+	s.state.history = append(s.state.history, entry)
+	return nil
+}
+
+func (s *stubStore) ListRatingHistoryByPlayer(_ context.Context, playerID string) ([]RatingHistoryEntry, error) {
+	var out []RatingHistoryEntry
+	for i := len(s.state.history) - 1; i >= 0; i-- {
+		if s.state.history[i].PlayerID == playerID {
+			out = append(out, s.state.history[i])
+		}
+	}
+	return out, nil
+}
+
+func (s *stubStore) ListAllRatingHistory(_ context.Context) ([]RatingHistoryEntry, error) {
+	return slices.Clone(s.state.history), nil
+}
+
+func newTestService(store Store) *Service {
+	seq := 0
+	baseTime := time.Date(2026, 11, 26, 14, 0, 0, 0, time.UTC)
+	svc := NewService(store)
+	svc.now = func() time.Time {
+		baseTime = baseTime.Add(time.Minute)
+		return baseTime
+	}
+	svc.newID = func(prefix string) string {
+		seq++
+		return prefix + "_" + string(rune('a'+seq-1))
+	}
+	return svc
+}
+
+func TestCreatePlayer(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(newStubStore())
+
+	p, err := svc.CreatePlayer(ctx, CreatePlayerInput{
+		Handle: "  Alice_01 ",
+		Name:   "  Alice Perez ",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlayer unexpected error: %v", err)
+	}
+	if p.Handle != "alice_01" {
+		t.Errorf("Handle = %q, want %q", p.Handle, "alice_01")
+	}
+	if p.Name != "Alice Perez" {
+		t.Errorf("Name = %q, want %q", p.Name, "Alice Perez")
+	}
+	if p.Elo != domain.DefaultRating {
+		t.Errorf("Elo = %d, want %d", p.Elo, domain.DefaultRating)
+	}
+
+	custom, err := svc.CreatePlayer(ctx, CreatePlayerInput{
+		Handle:     "pro-99",
+		Name:       "Pro Player",
+		InitialElo: 1550,
+	})
+	if err != nil || custom.Elo != 1550 {
+		t.Fatalf("custom player = %+v, err=%v", custom, err)
+	}
+
+	badInputs := []struct {
+		name string
+		in   CreatePlayerInput
+	}{
+		{name: "handle too short", in: CreatePlayerInput{Handle: "a", Name: "Short"}},
+		{name: "handle starts with hyphen", in: CreatePlayerInput{Handle: "-alice", Name: "Alice"}},
+		{name: "handle with spaces", in: CreatePlayerInput{Handle: "bad handle", Name: "Bad"}},
+		{name: "empty name", in: CreatePlayerInput{Handle: "valid_user", Name: "   "}},
+		{name: "negative elo", in: CreatePlayerInput{Handle: "valid_two", Name: "Valid", InitialElo: -10}},
+	}
+	for _, tc := range badInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.CreatePlayer(ctx, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("CreatePlayer error = %v, want ErrInvalidInput", err)
+			}
+		})
+	}
+}
+
+func TestCreateTournamentAndSeeding(t *testing.T) {
+	ctx := context.Background()
+	store := newStubStore()
+	svc := newTestService(store)
+
+	pLow, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "low", Name: "Low", InitialElo: 1000})
+	pHigh, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "high", Name: "High", InitialElo: 1600})
+	pMid, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "mid", Name: "Mid", InitialElo: 1300})
+
+	detail, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Padel Open",
+		Sport:     "padel",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{pLow.ID, pHigh.ID, pMid.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament failed: %v", err)
+	}
+	if detail.Tournament.KFactor != domain.DefaultKFactor {
+		t.Errorf("KFactor = %v, want %v", detail.Tournament.KFactor, domain.DefaultKFactor)
+	}
+	if detail.Tournament.Status != TournamentStatusActive {
+		t.Errorf("Status = %q, want active", detail.Tournament.Status)
+	}
+	if detail.Players[0].ID != pHigh.ID || detail.Players[2].ID != pLow.ID {
+		t.Fatalf("expected Elo descending seed order, got %+v", detail.Players)
+	}
+	// Top Elo seed must receive the Round 1 bye and be auto-promoted to final SlotA.
+	finalMatch := detail.Matches[len(detail.Matches)-1]
+	if finalMatch.PlayerA != pHigh.ID {
+		t.Errorf("expected top seed %s in final PlayerA via bye, got %q", pHigh.ID, finalMatch.PlayerA)
+	}
+
+	if _, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Missing Player",
+		Sport:     "padel",
+		Format:    domain.FormatLeague,
+		PlayerIDs: []string{pLow.ID, "missing"},
+	}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing player err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Bad Format",
+		Sport:     "padel",
+		Format:    domain.Format("swiss"),
+		PlayerIDs: []string{pLow.ID, pHigh.ID},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("bad format err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Negative K",
+		Sport:     "padel",
+		Format:    domain.FormatLeague,
+		PlayerIDs: []string{pLow.ID, pHigh.ID},
+		KFactor:   -5,
+	}); !errors.Is(err, domain.ErrInvalidKFactor) {
+		t.Errorf("negative K err = %v, want ErrInvalidKFactor", err)
+	}
+}
+
+func TestMatchLifecycleAndTxRollback(t *testing.T) {
+	ctx := context.Background()
+	store := newStubStore()
+	svc := newTestService(store)
+
+	p1, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "p1", Name: "P1"})
+	p2, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "p2", Name: "P2"})
+	p3, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "p3", Name: "P3"})
+
+	detail, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Cup",
+		Sport:     "f5",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{p1.ID, p2.ID, p3.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament failed: %v", err)
+	}
+
+	// Find semi-final (the non-bye R1 match).
+	var semi, final domain.Match
+	for _, m := range detail.Matches {
+		if m.Round == 1 && !m.IsBye {
+			semi = m
+		}
+		if m.Round == 2 {
+			final = m
+		}
+	}
+
+	// Report first score -> reported, no Elo changes, no promotion.
+	out1, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      semi.ID,
+		ReporterID:   semi.PlayerA,
+		ScoreA:       3,
+		ScoreB:       1,
+	})
+	if err != nil {
+		t.Fatalf("first report failed: %v", err)
+	}
+	if out1.Match.Status != domain.StatusReported || len(out1.RatingChanges) != 0 || out1.AdvancedMatch != nil {
+		t.Fatalf("unexpected first report output: %+v", out1)
+	}
+
+	// Conflicting report -> disputed, no Elo changes.
+	outDispute, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      semi.ID,
+		ReporterID:   semi.PlayerB,
+		ScoreA:       1,
+		ScoreB:       3,
+	})
+	if err != nil {
+		t.Fatalf("dispute report failed: %v", err)
+	}
+	if outDispute.Match.Status != domain.StatusDisputed || len(outDispute.RatingChanges) != 0 {
+		t.Fatalf("unexpected dispute output: %+v", outDispute)
+	}
+
+	// Simulate transactional failure mid-commit during ResolveMatchDispute -> rollback everything.
+	store.failUpdateEloOn = semi.PlayerB
+	if _, err := svc.ResolveMatchDispute(ctx, ResolveDisputeInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      semi.ID,
+		ScoreA:       3,
+		ScoreB:       1,
+	}); err == nil {
+		t.Fatal("expected error when UpdatePlayerElo fails inside tx")
+	}
+	store.failUpdateEloOn = ""
+
+	rolledBackMatch, _ := store.GetMatchByID(ctx, semi.ID)
+	if rolledBackMatch.Status != domain.StatusDisputed {
+		t.Fatalf("match status not rolled back: got %q, want disputed", rolledBackMatch.Status)
+	}
+	if pA, _ := store.GetPlayerByID(ctx, semi.PlayerA); pA.Elo != 1200 {
+		t.Fatalf("playerA Elo mutated despite tx rollback: %d", pA.Elo)
+	}
+
+	// Resolve dispute cleanly -> confirms, advances winner, updates Elo, tournament still active.
+	outResolved, err := svc.ResolveMatchDispute(ctx, ResolveDisputeInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      semi.ID,
+		ScoreA:       3,
+		ScoreB:       1,
+	})
+	if err != nil {
+		t.Fatalf("ResolveMatchDispute failed: %v", err)
+	}
+	if outResolved.Match.Status != domain.StatusConfirmed {
+		t.Fatalf("status = %q, want confirmed", outResolved.Match.Status)
+	}
+	if outResolved.AdvancedMatch == nil || outResolved.AdvancedMatch.ID != final.ID || outResolved.AdvancedMatch.PlayerB != semi.PlayerA {
+		t.Fatalf("winner not promoted into final PlayerB: %+v", outResolved.AdvancedMatch)
+	}
+	if len(outResolved.RatingChanges) != 2 {
+		t.Fatalf("expected 2 rating changes, got %d", len(outResolved.RatingChanges))
+	}
+
+	// Complete final via mutual confirmation -> tournament becomes completed.
+	_, err = svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      final.ID,
+		ReporterID:   p1.ID,
+		ScoreA:       2,
+		ScoreB:       0,
+	})
+	if err != nil {
+		t.Fatalf("final report 1 failed: %v", err)
+	}
+	outFinal, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: detail.Tournament.ID,
+		MatchID:      final.ID,
+		ReporterID:   semi.PlayerA,
+		ScoreA:       2,
+		ScoreB:       0,
+	})
+	if err != nil {
+		t.Fatalf("final report 2 failed: %v", err)
+	}
+	if outFinal.TournamentStatus != TournamentStatusCompleted || outFinal.TournamentWinnerID != p1.ID {
+		t.Fatalf("expected completed tournament with winner %s, got status=%q winner=%q", p1.ID, outFinal.TournamentStatus, outFinal.TournamentWinnerID)
+	}
+
+	// Wrong tournament ID returns ErrNotFound.
+	if _, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+		TournamentID: "other-tour",
+		MatchID:      final.ID,
+		ReporterID:   p1.ID,
+		ScoreA:       1,
+		ScoreB:       0,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("wrong tournament error = %v, want ErrNotFound", err)
+	}
+
+	// Check leaderboard and public profile.
+	board, err := svc.GetLeaderboard(ctx)
+	if err != nil || len(board) != 3 {
+		t.Fatalf("leaderboard = %+v, err=%v", board, err)
+	}
+	if board[0].Player.ID != p1.ID || board[0].Rank != 1 {
+		t.Errorf("expected p1 at rank 1, got %+v", board[0])
+	}
+
+	profile, err := svc.GetPublicProfileByHandle(ctx, "P1")
+	if err != nil {
+		t.Fatalf("GetPublicProfileByHandle failed: %v", err)
+	}
+	if profile.Rank != 1 || profile.Stats.Played != 1 || profile.Stats.Wins != 1 || len(profile.RatingHistory) != 1 {
+		t.Fatalf("unexpected p1 profile: %+v", profile)
+	}
+}
+
+func TestGetTournamentDetail(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(newStubStore())
+
+	players := make([]Player, 4)
+	ids := make([]string, 4)
+	for i := range 4 {
+		p, err := svc.CreatePlayer(ctx, CreatePlayerInput{
+			Handle: "grp_p" + string(rune('1'+i)),
+			Name:   "Player " + string(rune('1'+i)),
+		})
+		if err != nil {
+			t.Fatalf("CreatePlayer failed: %v", err)
+		}
+		players[i] = p
+		ids[i] = p.ID
+	}
+
+	t.Run("league detail populates standings", func(t *testing.T) {
+		created, err := svc.CreateTournament(ctx, CreateTournamentInput{
+			Name:      "F5 League",
+			Sport:     "f5",
+			Format:    domain.FormatLeague,
+			PlayerIDs: ids[:3],
+		})
+		if err != nil {
+			t.Fatalf("CreateTournament league failed: %v", err)
+		}
+		if len(created.Standings) != 3 {
+			t.Fatalf("pre-match league standings = %d, want 3", len(created.Standings))
+		}
+
+		m := created.Matches[0]
+		if _, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+			TournamentID: created.Tournament.ID,
+			MatchID:      m.ID,
+			ReporterID:   m.PlayerA,
+			ScoreA:       2,
+			ScoreB:       1,
+		}); err != nil {
+			t.Fatalf("report 1 failed: %v", err)
+		}
+		if _, err := svc.ReportMatchResult(ctx, ReportMatchInput{
+			TournamentID: created.Tournament.ID,
+			MatchID:      m.ID,
+			ReporterID:   m.PlayerB,
+			ScoreA:       2,
+			ScoreB:       1,
+		}); err != nil {
+			t.Fatalf("report 2 failed: %v", err)
+		}
+
+		detail, err := svc.GetTournamentDetail(ctx, created.Tournament.ID)
+		if err != nil {
+			t.Fatalf("GetTournamentDetail failed: %v", err)
+		}
+		if len(detail.Standings) != 3 || detail.Standings[0].PlayerID != m.PlayerA || detail.Standings[0].Points != 3 {
+			t.Fatalf("unexpected league standings after match: %+v", detail.Standings)
+		}
+	})
+
+	t.Run("groups detail populates pre-match and post-match group standings", func(t *testing.T) {
+		created, err := svc.CreateTournament(ctx, CreateTournamentInput{
+			Name:      "Padel Groups",
+			Sport:     "padel",
+			Format:    domain.FormatGroups,
+			PlayerIDs: ids,
+			NumGroups: 2,
+		})
+		if err != nil {
+			t.Fatalf("CreateTournament groups failed: %v", err)
+		}
+		if len(created.GroupStandings["A"]) != 2 || len(created.GroupStandings["B"]) != 2 {
+			t.Fatalf("expected 2 players per group pre-match, got %+v", created.GroupStandings)
+		}
+
+		m := created.Matches[0]
+		_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{
+			TournamentID: created.Tournament.ID,
+			MatchID:      m.ID,
+			ReporterID:   m.PlayerA,
+			ScoreA:       6,
+			ScoreB:       4,
+		})
+		_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{
+			TournamentID: created.Tournament.ID,
+			MatchID:      m.ID,
+			ReporterID:   m.PlayerB,
+			ScoreA:       6,
+			ScoreB:       4,
+		})
+
+		detail, err := svc.GetTournamentDetail(ctx, created.Tournament.ID)
+		if err != nil {
+			t.Fatalf("GetTournamentDetail failed: %v", err)
+		}
+		groupA := detail.GroupStandings[m.Group]
+		if len(groupA) != 2 || groupA[0].PlayerID != m.PlayerA || groupA[0].Points != 3 {
+			t.Fatalf("unexpected group %s standings: %+v", m.Group, groupA)
+		}
+		if len(detail.Standings) != 0 {
+			t.Fatalf("expected empty flat standings for groups format, got %+v", detail.Standings)
+		}
+	})
+}
