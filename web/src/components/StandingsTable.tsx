@@ -1,13 +1,14 @@
 import { routeToHash } from '../router';
-import type { Player, Standing } from '../types/api';
+import type { Player, Standing, Team } from '../types/api';
 
 interface StandingsTableProps {
   standings: Standing[];
   playersById: Map<string, Player>;
+  teamsById?: Map<string, Team>;
   title?: string;
 }
 
-export function StandingsTable({ standings, playersById, title }: StandingsTableProps) {
+export function StandingsTable({ standings, playersById, teamsById, title }: StandingsTableProps) {
   return (
     <div className="card">
       {title ? <h3 className="card-title">{title}</h3> : null}
@@ -19,7 +20,7 @@ export function StandingsTable({ standings, playersById, title }: StandingsTable
             <thead>
               <tr>
                 <th>#</th>
-                <th>Player</th>
+                <th>{teamsById && teamsById.size > 0 ? 'Team' : 'Player'}</th>
                 <th className="num-col">P</th>
                 <th className="num-col">W</th>
                 <th className="num-col">D</th>
@@ -32,12 +33,20 @@ export function StandingsTable({ standings, playersById, title }: StandingsTable
             </thead>
             <tbody>
               {standings.map((row, idx) => {
+                const team = teamsById?.get(row.player_id);
                 const player = playersById.get(row.player_id);
                 return (
                   <tr key={row.player_id}>
                     <td>{idx + 1}</td>
                     <td>
-                      {player ? (
+                      {team ? (
+                        <div className="row-wrap">
+                          <strong>{team.name}</strong>
+                          <span className="muted">
+                            ({team.members.map((m) => `@${m.handle}`).join(', ')})
+                          </span>
+                        </div>
+                      ) : player ? (
                         <div className="row-wrap">
                           <strong>{player.name}</strong>
                           <a href={routeToHash({ page: 'profile', handle: player.handle })}>

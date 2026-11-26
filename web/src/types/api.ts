@@ -1,5 +1,6 @@
 export type TournamentFormat = 'single_elimination' | 'league' | 'groups';
 export type TournamentStatus = 'active' | 'completed';
+export type ParticipantType = 'individual' | 'team';
 export type MatchStatus = 'scheduled' | 'reported' | 'confirmed' | 'disputed';
 export type RatingOutcome = 'win' | 'loss' | 'draw';
 
@@ -77,11 +78,26 @@ export interface PlayerProfile {
   rating_history: RatingHistoryEntry[];
 }
 
+export interface Team {
+  id: string;
+  name: string;
+  elo: number;
+  members: Player[];
+  created_at: string;
+}
+
+export interface CreateTeamRequest {
+  name: string;
+  member_ids: string[];
+}
+
 export interface Tournament {
   id: string;
   name: string;
   sport: string;
   format: TournamentFormat;
+  participant_type: ParticipantType;
+  update_member_elo: boolean;
   num_groups: number;
   k_factor: number;
   status: TournamentStatus;
@@ -93,7 +109,9 @@ export interface CreateTournamentRequest {
   name: string;
   sport: string;
   format: TournamentFormat;
-  player_ids: string[];
+  player_ids?: string[];
+  team_ids?: string[];
+  update_member_elo?: boolean;
   num_groups?: number;
   k_factor?: number;
   seed_by_elo?: boolean;
@@ -139,6 +157,7 @@ export interface Standing {
 export interface TournamentDetail {
   tournament: Tournament;
   players: Player[];
+  teams: Team[];
   matches: Match[];
   standings: Standing[];
   group_standings: Record<string, Standing[]>;

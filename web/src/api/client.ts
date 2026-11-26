@@ -8,6 +8,8 @@ import type {
   PlayerProfile,
   ReportMatchRequest,
   ResolveDisputeRequest,
+  Team,
+  CreateTeamRequest,
   Tournament,
   TournamentDetail,
 } from '../types/api';
@@ -44,6 +46,8 @@ export interface ApiClient {
   getHealth(): Promise<{ status: string }>;
   listPlayers(): Promise<Player[]>;
   createPlayer(input: CreatePlayerRequest): Promise<Player>;
+  listTeams(sport?: string): Promise<Team[]>;
+  createTeam(input: CreateTeamRequest): Promise<Team>;
   listSports(): Promise<string[]>;
   getLeaderboard(sport?: string): Promise<LeaderboardEntry[]>;
   getPublicProfile(handle: string, sport?: string): Promise<PlayerProfile>;
@@ -114,6 +118,17 @@ export function createApiClient(
 
     createPlayer(input) {
       return request<Player>('/api/v1/players', 'POST', input);
+    },
+
+    async listTeams(sport) {
+      const trimmed = sport?.trim();
+      const query = trimmed ? `?sport=${encodeURIComponent(trimmed)}` : '';
+      const data = await request<{ teams: Team[] }>(`/api/v1/teams${query}`, 'GET');
+      return data.teams;
+    },
+
+    createTeam(input) {
+      return request<Team>('/api/v1/teams', 'POST', input);
     },
 
     async listSports() {

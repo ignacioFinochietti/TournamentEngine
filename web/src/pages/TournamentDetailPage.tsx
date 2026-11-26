@@ -9,6 +9,7 @@ import type {
   Player,
   ReportMatchRequest,
   ResolveDisputeRequest,
+  Team,
   TournamentDetail,
 } from '../types/api';
 
@@ -48,6 +49,10 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
     () => new Map<string, Player>((detail?.players ?? []).map((p) => [p.id, p])),
     [detail?.players],
   );
+  const teamsById = useMemo(
+    () => new Map<string, Team>((detail?.teams ?? []).map((tm) => [tm.id, tm])),
+    [detail?.teams],
+  );
 
   const handleReport = async (
     matchId: string,
@@ -85,7 +90,8 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
   }
 
   const { tournament, matches, standings, group_standings: groupStandings } = detail;
-  const champion = tournament.winner_id ? playersById.get(tournament.winner_id) : undefined;
+  const championPlayer = tournament.winner_id ? playersById.get(tournament.winner_id) : undefined;
+  const championTeam = tournament.winner_id ? teamsById.get(tournament.winner_id) : undefined;
   const rounds = groupMatchesByRound(matches, tournament.format);
   const groupBuckets = groupMatchesByGroup(matches);
 
@@ -102,6 +108,16 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
           <div className="row-wrap" style={{ marginTop: '0.5rem' }}>
             <span className="badge badge-info">{tournament.sport}</span>
             <span className="badge">{tournament.format.replace('_', ' ')}</span>
+            {tournament.participant_type === 'team' ? (
+              <>
+                <span className="badge">Teams</span>
+                <span className="badge">
+                  {tournament.update_member_elo
+                    ? 'Updates Rated Members Elo'
+                    : 'Team Elo Only'}
+                </span>
+              </>
+            ) : null}
             <span className="badge">K = {tournament.k_factor}</span>
             <span className={`badge badge-${tournament.status}`}>{tournament.status}</span>
           </div>
@@ -111,11 +127,15 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
       {tournament.status === 'completed' && tournament.winner_id ? (
         <div className="banner banner-champion">
           <strong>Champion:</strong>{' '}
-          {champion ? (
+          {championTeam ? (
             <>
-              {champion.name} (
-              <a href={routeToHash({ page: 'profile', handle: champion.handle })}>
-                @{champion.handle}
+              {championTeam.name} ({championTeam.members.map((m) => `@${m.handle}`).join(', ')})
+            </>
+          ) : championPlayer ? (
+            <>
+              {championPlayer.name} (
+              <a href={routeToHash({ page: 'profile', handle: championPlayer.handle })}>
+                @{championPlayer.handle}
               </a>
               )
             </>
@@ -144,11 +164,12 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
             <div className="row-wrap" style={{ marginTop: '0.45rem' }}>
               <span className="muted">Elo changes:</span>
               {lastUpdate.rating_changes.map((rc) => {
+                const team = teamsById.get(rc.player_id);
                 const player = playersById.get(rc.player_id);
+                const label = team ? team.name : player ? `@${player.handle}` : rc.player_id;
                 return (
                   <span key={rc.player_id} className="code-inline">
-                    {player ? `@${player.handle}` : rc.player_id}: {rc.rating_before} →{' '}
-                    {rc.rating_after} ({formatDelta(rc.delta)})
+                    {label}: {rc.rating_before} → {rc.rating_after} ({formatDelta(rc.delta)})
                   </span>
                 );
               })}
@@ -168,6 +189,7 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
                     key={match.id}
                     match={match}
                     playersById={playersById}
+                    teamsById={teamsById}
                     onReport={handleReport}
                     onResolve={handleResolve}
                   />
@@ -180,7 +202,12 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
 
       {tournament.format === 'league' ? (
         <div className="stack" style={{ gap: '1.5rem' }}>
-          <StandingsTable standings={standings} playersById={playersById} title="League Standings" />
+          <StandingsTable
+            standings={standings}
+            playersById={playersById}
+            teamsById={teamsById}
+            title="League Standings"
+          />
           {rounds.map((col) => (
             <div key={col.round} className="stack">
               <div className="round-header">{col.label}</div>
@@ -190,6 +217,7 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
                     key={match.id}
                     match={match}
                     playersById={playersById}
+                    teamsById={teamsById}
                     onReport={handleReport}
                     onResolve={handleResolve}
                   />
@@ -209,6 +237,7 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
                 <StandingsTable
                   standings={tableRows}
                   playersById={playersById}
+                  teamsById={teamsById}
                   title={`Group ${bucket.group} Standings`}
                 />
                 <div className="match-grid">
@@ -217,6 +246,7 @@ export function TournamentDetailPage({ tournamentId }: TournamentDetailPageProps
                       key={match.id}
                       match={match}
                       playersById={playersById}
+                      teamsById={teamsById}
                       onReport={handleReport}
                       onResolve={handleResolve}
                     />

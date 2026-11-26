@@ -272,4 +272,83 @@ describe('API client', () => {
       { method: 'GET' },
     );
   });
+
+  it('supports createTeam, listTeams with sport query, and team tournaments', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: 'tm-1',
+            name: 'Duo A',
+            elo: 1250,
+            members: [],
+            created_at: '2026-11-26T00:00:00Z',
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ teams: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            tournament: {
+              id: 't-team',
+              name: 'Doubles',
+              sport: 'Padel',
+              format: 'single_elimination',
+              participant_type: 'team',
+              update_member_elo: true,
+              num_groups: 0,
+              k_factor: 32,
+              status: 'active',
+              winner_id: '',
+              created_at: '2026-11-26T00:00:00Z',
+            },
+            players: [],
+            teams: [],
+            matches: [],
+            standings: [],
+            group_standings: {},
+          },
+          201,
+        ),
+      );
+
+    const api = createApiClient('http://localhost:8080', fetchMock);
+
+    const team = await api.createTeam({ name: 'Duo A', member_ids: ['p-1', 'p-2'] });
+    expect(team.id).toBe('tm-1');
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'http://localhost:8080/api/v1/teams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Duo A', member_ids: ['p-1', 'p-2'] }),
+    });
+
+    expect(await api.listTeams('padel')).toEqual([]);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://localhost:8080/api/v1/teams?sport=padel', {
+      method: 'GET',
+    });
+
+    await api.createTournament({
+      name: 'Doubles',
+      sport: 'Padel',
+      format: 'single_elimination',
+      team_ids: ['tm-1', 'tm-2'],
+      update_member_elo: true,
+      seed_by_elo: true,
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, 'http://localhost:8080/api/v1/tournaments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Doubles',
+        sport: 'Padel',
+        format: 'single_elimination',
+        team_ids: ['tm-1', 'tm-2'],
+        update_member_elo: true,
+        seed_by_elo: true,
+      }),
+    });
+  });
 });

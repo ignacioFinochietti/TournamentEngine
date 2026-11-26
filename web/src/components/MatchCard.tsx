@@ -8,22 +8,40 @@ import type {
   Player,
   ReportMatchRequest,
   ResolveDisputeRequest,
+  Team,
 } from '../types/api';
 
 interface MatchCardProps {
   match: Match;
   playersById: Map<string, Player>;
+  teamsById?: Map<string, Team>;
   onReport: (matchId: string, input: ReportMatchRequest) => Promise<MatchUpdateOutput>;
   onResolve: (matchId: string, input: ResolveDisputeRequest) => Promise<MatchUpdateOutput>;
 }
 
-function renderPlayerSlot(playerId: string, playersById: Map<string, Player>, isByeSlot: boolean) {
-  if (!playerId) {
+function renderParticipantSlot(
+  participantId: string,
+  playersById: Map<string, Player>,
+  teamsById: Map<string, Team> | undefined,
+  isByeSlot: boolean,
+) {
+  if (!participantId) {
     return <span className="muted">{isByeSlot ? 'BYE' : 'TBD'}</span>;
   }
-  const player = playersById.get(playerId);
+  const team = teamsById?.get(participantId);
+  if (team) {
+    return (
+      <span className="row-wrap">
+        <span>{team.name}</span>
+        <span className="muted" style={{ fontSize: '0.78rem' }}>
+          ({team.members.map((m) => `@${m.handle}`).join(', ')})
+        </span>
+      </span>
+    );
+  }
+  const player = playersById.get(participantId);
   if (!player) {
-    return <span className="code-inline">{playerId}</span>;
+    return <span className="code-inline">{participantId}</span>;
   }
   return (
     <span className="row-wrap">
@@ -35,15 +53,23 @@ function renderPlayerSlot(playerId: string, playersById: Map<string, Player>, is
   );
 }
 
-function playerShortLabel(playerId: string, playersById: Map<string, Player>): string {
-  if (!playerId) {
+function participantShortLabel(
+  participantId: string,
+  playersById: Map<string, Player>,
+  teamsById?: Map<string, Team>,
+): string {
+  if (!participantId) {
     return 'TBD';
   }
-  const player = playersById.get(playerId);
-  return player ? `${player.name} (@${player.handle})` : playerId;
+  const team = teamsById?.get(participantId);
+  if (team) {
+    return team.name;
+  }
+  const player = playersById.get(participantId);
+  return player ? `${player.name} (@${player.handle})` : participantId;
 }
 
-export function MatchCard({ match, playersById, onReport, onResolve }: MatchCardProps) {
+export function MatchCard({ match, playersById, teamsById, onReport, onResolve }: MatchCardProps) {
   const actions = getMatchActions(match);
   const [expanded, setExpanded] = useState(false);
   const [reporterId, setReporterId] = useState(actions.availableReporters[0] ?? '');
@@ -180,13 +206,13 @@ export function MatchCard({ match, playersById, onReport, onResolve }: MatchCard
         <div
           className={`match-player-row${match.winner_id && match.winner_id === match.player_a ? ' is-winner' : ''}`}
         >
-          {renderPlayerSlot(match.player_a, playersById, match.is_bye && !match.player_a)}
+          {renderParticipantSlot(match.player_a, playersById, teamsById, match.is_bye && !match.player_a)}
           <span className="match-score-box">{displayScoreA}</span>
         </div>
         <div
           className={`match-player-row${match.winner_id && match.winner_id === match.player_b ? ' is-winner' : ''}`}
         >
-          {renderPlayerSlot(match.player_b, playersById, match.is_bye && !match.player_b)}
+          {renderParticipantSlot(match.player_b, playersById, teamsById, match.is_bye && !match.player_b)}
           <span className="match-score-box">{displayScoreB}</span>
         </div>
       </div>
@@ -215,7 +241,7 @@ export function MatchCard({ match, playersById, onReport, onResolve }: MatchCard
                 >
                   {actions.availableReporters.map((id) => (
                     <option key={id} value={id}>
-                      {playerShortLabel(id, playersById)}
+                      {participantShortLabel(id, playersById, teamsById)}
                     </option>
                   ))}
                 </select>
@@ -266,7 +292,7 @@ export function MatchCard({ match, playersById, onReport, onResolve }: MatchCard
       {match.status === 'reported' && actions.canReport ? (
         <div className="match-action-box">
           <div className="match-note">
-            Reported by <strong>{playerShortLabel(match.reported_by, playersById)}</strong>:{' '}
+            Reported by <strong>{participantShortLabel(match.reported_by, playersById, teamsById)}</strong>:{' '}
             <strong>
               {match.reported_score_a} – {match.reported_score_b}
             </strong>
@@ -292,7 +318,7 @@ export function MatchCard({ match, playersById, onReport, onResolve }: MatchCard
           {expanded ? (
             <form onSubmit={handleSubmitReport} className="form-grid">
               <div className="field-hint">
-                Responder: {playerShortLabel(reporterId, playersById)}
+                Responder: {participantShortLabel(reporterId, playersById, teamsById)}
               </div>
               <div className="score-inputs">
                 <input
@@ -328,13 +354,13 @@ export function MatchCard({ match, playersById, onReport, onResolve }: MatchCard
         <div className="match-action-box">
           <div className="match-note">
             <div>
-              Claim 1 ({playerShortLabel(match.reported_by, playersById)}):{' '}
+              Claim 1 ({participantShortLabel(match.reported_by, playersById, teamsById)}):{' '}
               <strong>
                 {match.reported_score_a} – {match.reported_score_b}
               </strong>
             </div>
             <div>
-              Claim 2 ({playerShortLabel(match.disputed_by, playersById)}):{' '}
+              Claim 2 ({participantShortLabel(match.disputed_by, playersById, teamsById)}):{' '}
               <strong>
                 {match.disputed_score_a} – {match.disputed_score_b}
               </strong>
