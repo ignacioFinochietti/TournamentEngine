@@ -21,7 +21,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `d8c05a8`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
 - `T4` (`S3, S4, S5`, route: `inline`, status: `done`, commit: `2a20b37`) — Stage 2: Transactional pure-Go SQLite repository & application use cases (`go.mod`, `go.sum`, `internal/app/*`, `internal/storage/sqlite/*`)
 - `T5` (`S4, S5`, route: `inline`, status: `done`, commit: `f830033`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract (`api/*`, `internal/httpapi/*`, `cmd/server/main.go`, `README.md`)
-- `T6` (`S6`, route: `inline`, status: `pending`, commit: `—`) — Stage 3: Lightweight React + Vite UI
+- `T6` (`S6`, route: `inline`, status: `done`, commit: `3ecbe7d, 5e99473`) — Stage 3: Lightweight React + Vite UI (`web/*`, `README.md`)
 
 ## Log
 
@@ -84,3 +84,16 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
   - Verifier (`research`, read-only, diff `d451663..f830033`): **S3 PASS**, **S4 PASS**, **S5 PASS**, `Blockers: none`; `domain/` untouched (`0` files changed, stdlib-only imports); `CGO_ENABLED=0 go test -mod=readonly -count=1 ./...`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go build -mod=readonly -buildvcs=false ./cmd/server` all exited `0`.
   - Stage 2 Risk summary: `Risk: item 5 (new external Go dependency modernc.org/sqlite)`.
   - Running authored lines on `feat/tournament-engine-mvp` vs `main`: `5,844` insertions across `25` authored files (`5,864` across `26` files including `go.sum`). Stage 3 (`T6`) pending user go-ahead.
+
+- **T6 Evidence (2026-11-26)**:
+  - Scaffold & dependencies (`3ecbe7d`): Initialized React 19 + Vite 6 + TypeScript 5.8 + Vitest 3 project in `web/` with `package-lock.json` (`103` packages installed).
+  - RED: `npm.cmd run test` failed to resolve `./router`, `./client`, and `./bracketView` from `web/src/router.test.ts`, `web/src/api/client.test.ts`, and `web/src/lib/bracketView.test.ts`.
+  - GREEN: Implemented `web/src/types/api.ts`, `web/src/router.ts`, `web/src/api/client.ts`, `web/src/lib/bracketView.ts` (`3ecbe7d`), followed by UI views (`Header.tsx`, `StandingsTable.tsx`, `MatchCard.tsx`, `TournamentsPage.tsx`, `TournamentDetailPage.tsx`, `LeaderboardPage.tsx`, `PlayerProfilePage.tsx`, `App.tsx`, `main.tsx`, `styles.css`) and `README.md` (`5e99473`).
+  - Verified: `npm.cmd run test` PASS (`3` test files, `13/13` tests passed), `npm.cmd run typecheck` (`tsc --noEmit`) PASS (exit `0`), `npm.cmd run build` (`vite build`, `39` modules transformed) PASS (exit `0`), plus Go backend regression `go test -count=1 -cover ./...` PASS (`domain` `94.3%`, `internal/app` `75.0%`, `internal/httpapi` `88.4%`, `internal/storage/sqlite` `73.5%`) and `go vet ./...` PASS (exit `0`). Risk: `item 5 (new external npm dependencies in web/)`.
+
+- **Stage 3 Independent Verification (2026-11-26)**:
+  - Verifier (`research`, read-only, diff `7448ffc..5e99473`): **S6 PASS**, **S1–S5 Go regression PASS**, `Blockers: none`.
+  - Verified `0` Go backend files modified (`domain/`, `internal/`, `api/`, `cmd/`, `go.mod`, `go.sum`), zero `Co-Authored-By` trailers, clean English artifacts, and strict payload/path parity against `api/openapi.yaml`.
+  - Verifier commands: `npm.cmd run typecheck` PASS (exit `0`), `vitest.cmd run --configLoader runner` PASS (`3` files, `13/13` tests), `vite.cmd build --configLoader runner` PASS (`39` modules, `721ms`), `go test -count=1 ./...` PASS, `go vet ./...` PASS. (Read-only sandbox restricted default Vite temp bundle writes under `web/node_modules/.vite-temp/`, so Vitest/Vite used `--configLoader runner`; standard `npm.cmd run test` and `npm.cmd run build` also passed directly in parent workspace.)
+  - Stage 3 Risk summary: `Risk: item 5 (new external npm dependencies in web/)`.
+  - Final MVP running lines on `feat/tournament-engine-mvp` vs `main` (`main..5e99473`): `9,009` insertions across `46` authored files (`11,356` insertions across `48` files including `go.sum` and `web/package-lock.json`). All 3 stages complete on `feat/tournament-engine-mvp`.
