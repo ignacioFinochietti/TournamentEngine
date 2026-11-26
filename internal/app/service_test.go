@@ -959,6 +959,26 @@ func TestTeamSeedingByMemberEloAndConditionalMemberUpdate(t *testing.T) {
 	aliceAfterWarmup, _ := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
 	bobAfterWarmup, _ := svc.GetPublicProfileByHandleForSport(ctx, "bob", "padel")
 
+	// Alice also wins a Chess match so her global Elo diverges from her Padel Elo.
+	chessTourney, _ := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Chess Match",
+		Sport:     "Chess",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{alice.ID, carol.ID},
+	})
+	cm := chessTourney.Matches[0]
+	csA, csB := 1, 0
+	if cm.PlayerA != alice.ID {
+		csA, csB = 0, 1
+	}
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: chessTourney.Tournament.ID, MatchID: cm.ID, ReporterID: cm.PlayerA, ScoreA: csA, ScoreB: csB})
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: chessTourney.Tournament.ID, MatchID: cm.ID, ReporterID: cm.PlayerB, ScoreA: csA, ScoreB: csB})
+	aliceGlobalBeforeTeam, _ := store.GetPlayerByID(ctx, alice.ID)
+	// Keep Carol unrated in Padel while giving Alice distinct global (1232) vs Padel (1216) Elo.
+	if aliceGlobalBeforeTeam.Elo == aliceAfterWarmup.Player.Elo {
+		t.Fatalf("expected distinct global (%d) vs Padel (%d) Elo for Alice", aliceGlobalBeforeTeam.Elo, aliceAfterWarmup.Player.Elo)
+	}
+
 	teamHigh, err := svc.CreateTeam(ctx, CreateTeamInput{
 		Name:      "Team Alice+Carol",
 		MemberIDs: []string{alice.ID, carol.ID},
@@ -1026,17 +1046,22 @@ func TestTeamSeedingByMemberEloAndConditionalMemberUpdate(t *testing.T) {
 	}
 
 	aliceAfterTeam, _ := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
+	aliceGlobalAfterTeam, _ := store.GetPlayerByID(ctx, alice.ID)
 	bobAfterTeam, _ := svc.GetPublicProfileByHandleForSport(ctx, "bob", "padel")
 	if aliceAfterTeam.Player.Elo <= aliceAfterWarmup.Player.Elo {
 		t.Errorf("expected Alice Padel Elo to rise from %d, got %d", aliceAfterWarmup.Player.Elo, aliceAfterTeam.Player.Elo)
+	}
+	alicePadelDelta := aliceAfterTeam.Player.Elo - aliceAfterWarmup.Player.Elo
+	if wantGlobal := aliceGlobalBeforeTeam.Elo + alicePadelDelta; aliceGlobalAfterTeam.Elo != wantGlobal {
+		t.Errorf("Alice global Elo = %d, want %d (globalBefore %d + padelDelta %d)", aliceGlobalAfterTeam.Elo, wantGlobal, aliceGlobalBeforeTeam.Elo, alicePadelDelta)
 	}
 	if bobAfterTeam.Player.Elo >= bobAfterWarmup.Player.Elo {
 		t.Errorf("expected Bob Padel Elo to drop from %d, got %d", bobAfterWarmup.Player.Elo, bobAfterTeam.Player.Elo)
 	}
 	carolRatings, _ := store.GetPlayerSportRatings(ctx, carol.ID)
 	daveRatings, _ := store.GetPlayerSportRatings(ctx, dave.ID)
-	if len(carolRatings) != 0 || len(daveRatings) != 0 {
-		t.Fatalf("unrated members must stay unrated after team match: carol=%+v dave=%+v", carolRatings, daveRatings)
+	if _, hasCarolPadel := findSportRating(carolRatings, "padel"); hasCarolPadel || len(daveRatings) != 0 {
+		t.Fatalf("unrated Padel members must stay unrated in Padel after team match: carol=%+v dave=%+v", carolRatings, daveRatings)
 	}
 
 	// Second tournament with UpdateMemberElo = false: only team sport Elo changes; individual Elo stays frozen.

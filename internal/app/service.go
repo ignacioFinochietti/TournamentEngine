@@ -849,7 +849,11 @@ func propagateTeamDeltaToRatedMembers(
 		}); err != nil {
 			return nil, err
 		}
-		if err := repo.UpdatePlayerElo(ctx, member.ID, member.Elo+delta); err != nil {
+		globalPlayer, err := repo.GetPlayerByID(ctx, member.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := repo.UpdatePlayerElo(ctx, member.ID, globalPlayer.Elo+delta); err != nil {
 			return nil, err
 		}
 		change := domain.RatingChange{
