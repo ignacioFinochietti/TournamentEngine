@@ -32,4 +32,21 @@ var (
 	ErrMatchDisputed = errors.New("match is disputed and awaiting resolution")
 	// ErrInvalidTransition indicates an invalid match status transition.
 	ErrInvalidTransition = errors.New("invalid match state transition")
+
+	// ErrInvalidTournamentID indicates an empty or whitespace-only tournament identifier.
+	ErrInvalidTournamentID = errors.New("invalid tournament id")
+	// ErrInsufficientPlayers indicates fewer than the minimum required participants.
+	ErrInsufficientPlayers = errors.New("at least two players are required")
+	// ErrDuplicatePlayer indicates duplicate player identifiers in tournament registration.
+	ErrDuplicatePlayer = errors.New("duplicate player id")
+	// ErrInvalidGroupCount indicates an invalid number of groups for the participant count.
+	ErrInvalidGroupCount = errors.New("invalid group count")
+	// ErrMatchNotFound indicates a match identifier could not be located in the bracket.
+	ErrMatchNotFound = errors.New("match not found")
+	// ErrMatchNotConfirmed indicates an operation requiring a confirmed match was attempted early.
+	ErrMatchNotConfirmed = errors.New("match must be confirmed before advancing")
+	// ErrNoWinner indicates a confirmed match has no winner to promote.
+	ErrNoWinner = errors.New("confirmed match has no winner")
+	// ErrSlotConflict indicates the target bracket slot is already occupied by another player.
+	ErrSlotConflict = errors.New("target bracket slot is already occupied by a different player")
 )
