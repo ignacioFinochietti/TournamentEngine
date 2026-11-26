@@ -13,6 +13,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - **S5 — API REST + contrato OpenAPI + persistencia (Etapa 2)**: "la app, la estoy haciendo nativa para Android / ios, pero me gustaria tener algo que ademas tenga la logica para incorporarlo a otros sistemas" (Go + pure-Go SQLite transactional store + stdlib `net/http` REST API + `api/openapi.yaml` contract).
 - **S6 — Web UI liviana (Etapa 3)**: React + Vite UI for brackets/standings, match result reporting & confirmation, live Elo leaderboard, and shareable public player profile.
 - **S7 — Separación de Elo por deporte**: "Podriamos sumar una por separacion de deporte por las dudas" (independent per-sport Elo ratings stored in `player_sport_ratings`, sport-isolated tournament seeding & match rating updates, `GET /api/v1/sports`, `?sport=` filtering on leaderboard and public player profile, and per-sport breakdown on player profile UI while preserving backwards-compatible global Elo).
+- **S8 — Equipos con seeding por Elo individual y propagación condicional**: "Tambien si por ejemplo es un equipo en el cual ya existe un Elo individual, se tenga en cuenta para el posicionamiento del equipo" / "Si esta persona tiene ELO en ese deporte, lo deberia de modificar, caso contrario, no seria necesario. Tambien puede ser una opcion a la hora de crear el torneo" (first-class teams composed of players whose effective sport Elo averages member sport ratings for seeding, tournament option `update_member_elo` defaulting to `true`, and conditional member Elo updates strictly for members who already hold a rating in that sport).
 - **Explicit Non-Goals (v2)**: Matchmaking queue by Elo, seasons with soft reset and medals, real-time brackets via SSE/WebSockets, WhatsApp/Discord webhooks, full auth/OAuth.
 
 ## Tasks
@@ -24,6 +25,7 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - `T5` (`S4, S5`, route: `inline`, status: `done`, commit: `f830033`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract (`api/*`, `internal/httpapi/*`, `cmd/server/main.go`, `README.md`)
 - `T6` (`S6`, route: `inline`, status: `done`, commit: `3ecbe7d, 5e99473`) — Stage 3: Lightweight React + Vite UI (`web/*`, `README.md`)
 - `T7` (`S7`, route: `inline`, status: `done`, commit: `438ee02, 1299d38`) — Independent per-sport Elo ratings, API filtering, and UI sport breakdown (`internal/app/*`, `internal/storage/sqlite/*`, `internal/httpapi/*`, `api/openapi.yaml`, `web/*`, `README.md`)
+- `T8` (`S8`, route: `inline`, status: `done`, commit: `81a87d9, e0b4178, 3a62d66`) — Team entities, member sport-Elo seeding, conditional member Elo updates, and Web UI (`internal/app/*`, `internal/storage/sqlite/*`, `internal/httpapi/*`, `api/openapi.yaml`, `web/*`, `README.md`)
 
 ## Log
 
@@ -111,3 +113,17 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - **Per-Sport Elo Independent Verification (2026-11-26)**:
   - Verifier (`research`, read-only, diff `ae4bccc..1299d38`): **S7 PASS**, **S1–S6 regression PASS**, `Blockers: none`; confirmed `0` files changed under `domain/`, clean English artifacts, zero `Co-Authored-By` trailers, strict OpenAPI/Web contract parity, `go test -count=1 ./...` PASS, `go vet ./...` PASS, `npm.cmd run typecheck` PASS, `vitest.cmd run --configLoader runner` PASS (`14/14`), and `vite.cmd build --configLoader runner` PASS (`39` modules).
   - Risk summary: `Risk: item 3 (shared service, SQLite schema, and REST/OpenAPI contracts)`.
+
+- **L5 (2026-11-26)** — Team Elo seeding & conditional member rating update request (on branch `feat/team-elo-seeding`):
+  > Tambien si por ejemplo es un equipo en el cual ya existe un Elo individual, se tenga en cuenta para el posicionamiento del equipo
+  > Si esta persona tiene ELO en ese deporte, lo deberia de modificar, caso contrario, no seria necesario. Tambien puede ser una opcion a la hora de crear el torneo
+
+- **T8 Evidence (2026-11-26)**:
+  - RED: `go test -count=1 ./...` failed compilation after adding `TestTeamSeedingByMemberEloAndConditionalMemberUpdate`, `TestTeamTournamentSQLitePersistenceAndLegacyMigration`, and `TestTeamEndpointsEndToEnd`; `npm.cmd run test` failed `supports createTeam, listTeams with sport query, and team tournaments` (`api.createTeam is not a function`).
+  - GREEN (`81a87d9`, `e0b4178`): Added `teams`, `team_members`, `team_sport_ratings`, `tournament_teams` tables and idempotent `ensureTournamentColumns` migration (`participant_type`, `update_member_elo` on `tournaments`) in SQLite; added team creation, member sport-Elo seeding (`hydrateTeamElo`), and selective member Elo propagation (`propagateTeamDeltaToRatedMembers`) in `internal/app`; added `/api/v1/teams` + `/api/v1/teams/{id}` and team tournament DTOs in `internal/httpapi` & `api/openapi.yaml`; added team creation, team tournament mode, and team match/standings rendering in `web/` + `README.md`.
+  - Verifier blocker & fix (`3a62d66`): Independent verifier caught that `propagateTeamDeltaToRatedMembers` used `hydrateTeamElo`-overwritten `member.Elo` (`sportElo`) instead of `players.elo` when computing global Elo delta. Added diverging Chess+Padel regression check in `TestTeamSeedingByMemberEloAndConditionalMemberUpdate`, observed RED (`1231 != 1247`), and fixed via `repo.GetPlayerByID` before `UpdatePlayerElo`.
+  - Verified: `go test -count=1 ./...` PASS (`domain` `0.283s`, `internal/app` `0.998s`, `internal/httpapi` `2.444s`, `internal/storage/sqlite` `2.611s`), `go vet ./...` PASS (exit `0`), `go build ./cmd/server` PASS (exit `0`), `npm.cmd run test` PASS (`3` files, `15/15` tests), `npm.cmd run typecheck` PASS (exit `0`), `npm.cmd run build` PASS (`39` modules, `707ms`). (`-cover` on `httpapi.test.exe` was blocked by host Windows Smart App Control policy, so `httpapi` was verified uninstrumented via `go test -count=1 ./...`.) Risk: `item 1 (idempotent ALTER TABLE migration on existing SQLite tournaments table) & item 3 (shared service, SQLite schema, and REST/OpenAPI contracts)`.
+
+- **Team Elo Independent Verification (2026-11-26)**:
+  - Verifier (`research`, read-only, diff `7dc508c..e0b4178` + recheck `e0b4178..3a62d66`): **S8 PASS**, **S1–S7 regression PASS**, `Blockers: none`; confirmed `0` files changed under `domain/`, clean English artifacts, zero `Co-Authored-By` trailers, verified global Elo delta fix (`3a62d66`), `go test -count=1 ./...` PASS, `go vet ./...` PASS, `npm.cmd run typecheck` PASS, `vitest.cmd run --configLoader runner` PASS (`15/15`), and `vite.cmd build --configLoader runner` PASS (`39` modules).
+  - Risk summary: `Risk: item 1 & item 3 (idempotent SQLite tournaments migration and shared service/REST/OpenAPI contracts)`.
