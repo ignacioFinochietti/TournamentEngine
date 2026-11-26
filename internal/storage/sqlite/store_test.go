@@ -423,3 +423,109 @@ func TestPerSportRatingsPersistenceAndRollback(t *testing.T) {
 		t.Fatalf("expected rolled-back padel sport ratings, got %+v", padelRatings)
 	}
 }
+
+func TestTeamTournamentSQLitePersistenceAndLegacyMigration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Create a pre-T8 legacy database missing participant_type and update_member_elo on tournaments.
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open legacy failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`
+		CREATE TABLE players (
+			id TEXT PRIMARY KEY,
+			handle TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL,
+			elo INTEGER NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE tournaments (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			sport TEXT NOT NULL,
+			format TEXT NOT NULL,
+			num_groups INTEGER NOT NULL DEFAULT 0,
+			k_factor REAL NOT NULL,
+			status TEXT NOT NULL,
+			winner_id TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		);
+		INSERT INTO players (id, handle, name, elo, created_at) VALUES ('p1', 'p1', 'Player One', 1320, '2026-11-26T00:00:00Z');
+		INSERT INTO tournaments (id, name, sport, format, num_groups, k_factor, status, winner_id, created_at)
+		VALUES ('legacy-t', 'Legacy Cup', 'Padel', 'league', 0, 32, 'active', '', '2026-11-26T00:00:00Z');
+	`); err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("seed legacy schema failed: %v", err)
+	}
+	_ = legacyDB.Close()
+
+	store, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open on legacy DB failed: %v", err)
+	}
+	svc := app.NewService(store)
+
+	// Verify pre-existing legacy tournament still loads cleanly with ParticipantTypeIndividual default.
+	legacyTourney, err := store.GetTournamentByID(ctx, "legacy-t")
+	if err != nil || legacyTourney.ParticipantType != app.ParticipantTypeIndividual {
+		_ = store.Close()
+		t.Fatalf("legacy tournament scan = %+v, err=%v", legacyTourney, err)
+	}
+
+	p2, _ := svc.CreatePlayer(ctx, app.CreatePlayerInput{Handle: "p2", Name: "Player Two"})
+	p3, _ := svc.CreatePlayer(ctx, app.CreatePlayerInput{Handle: "p3", Name: "Player Three"})
+	p4, _ := svc.CreatePlayer(ctx, app.CreatePlayerInput{Handle: "p4", Name: "Player Four"})
+	_ = store.UpsertPlayerSportRating(ctx, app.SportRating{PlayerID: "p1", Sport: "padel", Elo: 1320})
+	_ = store.UpsertPlayerSportRating(ctx, app.SportRating{PlayerID: p3.ID, Sport: "padel", Elo: 1120})
+
+	team1, err := svc.CreateTeam(ctx, app.CreateTeamInput{Name: "Alpha", MemberIDs: []string{"p1", p2.ID}})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("CreateTeam alpha failed: %v", err)
+	}
+	team2, err := svc.CreateTeam(ctx, app.CreateTeamInput{Name: "Beta", MemberIDs: []string{p3.ID, p4.ID}})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("CreateTeam beta failed: %v", err)
+	}
+
+	detail, err := svc.CreateTournament(ctx, app.CreateTournamentInput{
+		Name:      "Doubles Cup",
+		Sport:     "Padel",
+		Format:    domain.FormatSingleElimination,
+		TeamIDs:   []string{team2.ID, team1.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("CreateTournament team failed: %v", err)
+	}
+	if len(detail.Teams) != 2 || detail.Teams[0].ID != team1.ID {
+		_ = store.Close()
+		t.Fatalf("expected team1 seeded #1, got %+v", detail.Teams)
+	}
+
+	m := detail.Matches[0]
+	_, _ = svc.ReportMatchResult(ctx, app.ReportMatchInput{TournamentID: detail.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerA, ScoreA: 2, ScoreB: 0})
+	_, _ = svc.ReportMatchResult(ctx, app.ReportMatchInput{TournamentID: detail.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerB, ScoreA: 2, ScoreB: 0})
+	_ = store.Close()
+
+	reopened, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	svc2 := app.NewService(reopened)
+	loaded, err := svc2.GetTournamentDetail(ctx, detail.Tournament.ID)
+	if err != nil || loaded.Tournament.Status != app.TournamentStatusCompleted {
+		t.Fatalf("reopened GetTournamentDetail = %+v, err=%v", loaded.Tournament, err)
+	}
+	p1Ratings, _ := reopened.GetPlayerSportRatings(ctx, "p1")
+	p2Ratings, _ := reopened.GetPlayerSportRatings(ctx, p2.ID)
+	if len(p1Ratings) != 1 || p1Ratings[0].Elo <= 1320 || len(p2Ratings) != 0 {
+		t.Fatalf("unexpected member sport ratings after team match: p1=%+v p2=%+v", p1Ratings, p2Ratings)
+	}
+}

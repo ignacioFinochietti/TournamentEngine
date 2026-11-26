@@ -7,15 +7,38 @@ CREATE TABLE IF NOT EXISTS players (
 );
 
 CREATE TABLE IF NOT EXISTS tournaments (
+    id                TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    sport             TEXT NOT NULL,
+    format            TEXT NOT NULL,
+    participant_type  TEXT NOT NULL DEFAULT 'individual',
+    update_member_elo INTEGER NOT NULL DEFAULT 0,
+    num_groups        INTEGER NOT NULL DEFAULT 0,
+    k_factor          REAL NOT NULL,
+    status            TEXT NOT NULL,
+    winner_id         TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS teams (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
-    sport      TEXT NOT NULL,
-    format     TEXT NOT NULL,
-    num_groups INTEGER NOT NULL DEFAULT 0,
-    k_factor   REAL NOT NULL,
-    status     TEXT NOT NULL,
-    winner_id  TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_members (
+    team_id   TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    position  INTEGER NOT NULL,
+    PRIMARY KEY (team_id, player_id)
+);
+
+CREATE TABLE IF NOT EXISTS team_sport_ratings (
+    team_id    TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    sport      TEXT NOT NULL,
+    elo        INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (team_id, sport)
 );
 
 CREATE TABLE IF NOT EXISTS tournament_players (
@@ -23,6 +46,13 @@ CREATE TABLE IF NOT EXISTS tournament_players (
     player_id     TEXT NOT NULL REFERENCES players(id),
     seed          INTEGER NOT NULL,
     PRIMARY KEY (tournament_id, player_id)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_teams (
+    tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    team_id       TEXT NOT NULL REFERENCES teams(id),
+    seed          INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, team_id)
 );
 
 CREATE TABLE IF NOT EXISTS matches (
@@ -82,3 +112,6 @@ CREATE INDEX IF NOT EXISTS idx_rating_history_player
 
 CREATE INDEX IF NOT EXISTS idx_player_sport_ratings_sport_elo
     ON player_sport_ratings(sport, elo DESC);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_teams_seed
+    ON tournament_teams(tournament_id, seed);

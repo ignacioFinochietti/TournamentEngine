@@ -14,14 +14,21 @@ type createPlayerRequest struct {
 	InitialElo int    `json:"initial_elo"`
 }
 
+type createTeamRequest struct {
+	Name      string   `json:"name"`
+	MemberIDs []string `json:"member_ids"`
+}
+
 type createTournamentRequest struct {
-	Name      string        `json:"name"`
-	Sport     string        `json:"sport"`
-	Format    domain.Format `json:"format"`
-	PlayerIDs []string      `json:"player_ids"`
-	NumGroups int           `json:"num_groups"`
-	KFactor   float64       `json:"k_factor"`
-	SeedByElo bool          `json:"seed_by_elo"`
+	Name            string        `json:"name"`
+	Sport           string        `json:"sport"`
+	Format          domain.Format `json:"format"`
+	PlayerIDs       []string      `json:"player_ids"`
+	TeamIDs         []string      `json:"team_ids"`
+	UpdateMemberElo *bool         `json:"update_member_elo"`
+	NumGroups       int           `json:"num_groups"`
+	KFactor         float64       `json:"k_factor"`
+	SeedByElo       bool          `json:"seed_by_elo"`
 }
 
 type reportMatchRequest struct {
@@ -97,15 +104,25 @@ type playerProfileDTO struct {
 }
 
 type tournamentDTO struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Sport     string    `json:"sport"`
-	Format    string    `json:"format"`
-	NumGroups int       `json:"num_groups"`
-	KFactor   float64   `json:"k_factor"`
-	Status    string    `json:"status"`
-	WinnerID  string    `json:"winner_id"`
-	CreatedAt time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Sport           string    `json:"sport"`
+	Format          string    `json:"format"`
+	ParticipantType string    `json:"participant_type"`
+	UpdateMemberElo bool      `json:"update_member_elo"`
+	NumGroups       int       `json:"num_groups"`
+	KFactor         float64   `json:"k_factor"`
+	Status          string    `json:"status"`
+	WinnerID        string    `json:"winner_id"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type teamDTO struct {
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Elo       int         `json:"elo"`
+	Members   []playerDTO `json:"members"`
+	CreatedAt time.Time   `json:"created_at"`
 }
 
 type matchDTO struct {
@@ -148,6 +165,7 @@ type standingDTO struct {
 type tournamentDetailDTO struct {
 	Tournament     tournamentDTO            `json:"tournament"`
 	Players        []playerDTO              `json:"players"`
+	Teams          []teamDTO                `json:"teams"`
 	Matches        []matchDTO               `json:"matches"`
 	Standings      []standingDTO            `json:"standings"`
 	GroupStandings map[string][]standingDTO `json:"group_standings"`
@@ -199,6 +217,45 @@ func (s *server) handleGetPlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toPlayerDTO(p))
+}
+
+func (s *server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
+	var req createTeamRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	team, err := s.svc.CreateTeam(r.Context(), app.CreateTeamInput{
+		Name:      req.Name,
+		MemberIDs: req.MemberIDs,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toTeamDTO(team))
+}
+
+func (s *server) handleListTeams(w http.ResponseWriter, r *http.Request) {
+	teams, err := s.svc.ListTeams(r.Context(), r.URL.Query().Get("sport"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	dtos := make([]teamDTO, len(teams))
+	for i, team := range teams {
+		dtos[i] = toTeamDTO(team)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"teams": dtos})
+}
+
+func (s *server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
+	team, err := s.svc.GetTeam(r.Context(), r.PathValue("id"), r.URL.Query().Get("sport"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTeamDTO(team))
 }
 
 func (s *server) handleGetPublicProfile(w http.ResponseWriter, r *http.Request) {
@@ -277,13 +334,15 @@ func (s *server) handleCreateTournament(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	detail, err := s.svc.CreateTournament(r.Context(), app.CreateTournamentInput{
-		Name:      req.Name,
-		Sport:     req.Sport,
-		Format:    req.Format,
-		PlayerIDs: req.PlayerIDs,
-		NumGroups: req.NumGroups,
-		KFactor:   req.KFactor,
-		SeedByElo: req.SeedByElo,
+		Name:            req.Name,
+		Sport:           req.Sport,
+		Format:          req.Format,
+		PlayerIDs:       req.PlayerIDs,
+		TeamIDs:         req.TeamIDs,
+		UpdateMemberElo: req.UpdateMemberElo,
+		NumGroups:       req.NumGroups,
+		KFactor:         req.KFactor,
+		SeedByElo:       req.SeedByElo,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -374,16 +433,36 @@ func toPlayerStatsDTO(s app.PlayerStats) playerStatsDTO {
 }
 
 func toTournamentDTO(t app.Tournament) tournamentDTO {
+	participantType := t.ParticipantType
+	if participantType == "" {
+		participantType = app.ParticipantTypeIndividual
+	}
 	return tournamentDTO{
-		ID:        t.ID,
-		Name:      t.Name,
-		Sport:     t.Sport,
-		Format:    string(t.Format),
-		NumGroups: t.NumGroups,
-		KFactor:   t.KFactor,
-		Status:    t.Status,
-		WinnerID:  t.WinnerID,
-		CreatedAt: t.CreatedAt,
+		ID:              t.ID,
+		Name:            t.Name,
+		Sport:           t.Sport,
+		Format:          string(t.Format),
+		ParticipantType: participantType,
+		UpdateMemberElo: t.UpdateMemberElo,
+		NumGroups:       t.NumGroups,
+		KFactor:         t.KFactor,
+		Status:          t.Status,
+		WinnerID:        t.WinnerID,
+		CreatedAt:       t.CreatedAt,
+	}
+}
+
+func toTeamDTO(team app.Team) teamDTO {
+	members := make([]playerDTO, len(team.Members))
+	for i, m := range team.Members {
+		members[i] = toPlayerDTO(m)
+	}
+	return teamDTO{
+		ID:        team.ID,
+		Name:      team.Name,
+		Elo:       team.Elo,
+		Members:   members,
+		CreatedAt: team.CreatedAt,
 	}
 }
 
@@ -437,6 +516,10 @@ func toTournamentDetailDTO(d app.TournamentDetail) tournamentDetailDTO {
 	for i, p := range d.Players {
 		players[i] = toPlayerDTO(p)
 	}
+	teams := make([]teamDTO, len(d.Teams))
+	for i, team := range d.Teams {
+		teams[i] = toTeamDTO(team)
+	}
 	matches := make([]matchDTO, len(d.Matches))
 	for i, m := range d.Matches {
 		matches[i] = toMatchDTO(m)
@@ -448,6 +531,7 @@ func toTournamentDetailDTO(d app.TournamentDetail) tournamentDetailDTO {
 	return tournamentDetailDTO{
 		Tournament:     toTournamentDTO(d.Tournament),
 		Players:        players,
+		Teams:          teams,
 		Matches:        matches,
 		Standings:      toStandingsDTO(d.Standings),
 		GroupStandings: groupStandings,

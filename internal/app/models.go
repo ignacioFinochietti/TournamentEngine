@@ -7,8 +7,10 @@ import (
 )
 
 const (
-	TournamentStatusActive    = "active"
-	TournamentStatusCompleted = "completed"
+	TournamentStatusActive      = "active"
+	TournamentStatusCompleted   = "completed"
+	ParticipantTypeIndividual   = "individual"
+	ParticipantTypeTeam         = "team"
 )
 
 // Player represents a registered competitor with a persistent Elo rating.
@@ -20,23 +22,43 @@ type Player struct {
 	CreatedAt time.Time
 }
 
-// Tournament stores tournament configuration, lifecycle status, and optional champion.
-type Tournament struct {
+// Team represents a multi-player squad whose effective Elo can derive from its members.
+type Team struct {
 	ID        string
 	Name      string
-	Sport     string
-	Format    domain.Format
-	NumGroups int
-	KFactor   float64
-	Status    string
-	WinnerID  string
+	Elo       int
+	Members   []Player
 	CreatedAt time.Time
 }
 
-// TournamentDetail aggregates a tournament with its seeded players, matches, and tables.
+// TeamSportRating persists a team's Elo rating for a specific normalized sport.
+type TeamSportRating struct {
+	TeamID    string
+	Sport     string
+	Elo       int
+	UpdatedAt time.Time
+}
+
+// Tournament stores tournament configuration, lifecycle status, and optional champion.
+type Tournament struct {
+	ID              string
+	Name            string
+	Sport           string
+	Format          domain.Format
+	ParticipantType string
+	UpdateMemberElo bool
+	NumGroups       int
+	KFactor         float64
+	Status          string
+	WinnerID        string
+	CreatedAt       time.Time
+}
+
+// TournamentDetail aggregates a tournament with its seeded players/teams, matches, and tables.
 type TournamentDetail struct {
 	Tournament     Tournament
 	Players        []Player
+	Teams          []Team
 	Matches        []domain.Match
 	Standings      []domain.Standing
 	GroupStandings map[string][]domain.Standing
@@ -97,15 +119,23 @@ type CreatePlayerInput struct {
 	InitialElo int
 }
 
-// CreateTournamentInput defines parameters to create and schedule a tournament.
-type CreateTournamentInput struct {
+// CreateTeamInput defines parameters to create a multi-player team.
+type CreateTeamInput struct {
 	Name      string
-	Sport     string
-	Format    domain.Format
-	PlayerIDs []string
-	NumGroups int
-	KFactor   float64
-	SeedByElo bool
+	MemberIDs []string
+}
+
+// CreateTournamentInput defines parameters to create and schedule an individual or team tournament.
+type CreateTournamentInput struct {
+	Name            string
+	Sport           string
+	Format          domain.Format
+	PlayerIDs       []string
+	TeamIDs         []string
+	UpdateMemberElo *bool
+	NumGroups       int
+	KFactor         float64
+	SeedByElo       bool
 }
 
 // ReportMatchInput defines parameters for a participant submitting a match score.

@@ -18,11 +18,19 @@ type Repository interface {
 	UpsertPlayerSportRating(ctx context.Context, rating SportRating) error
 	ListDistinctSports(ctx context.Context) ([]string, error)
 
+	CreateTeam(ctx context.Context, team Team, memberIDs []string) error
+	GetTeamByID(ctx context.Context, id string) (Team, error)
+	ListTeams(ctx context.Context) ([]Team, error)
+	GetTeamSportRating(ctx context.Context, teamID, sport string) (TeamSportRating, bool, error)
+	UpsertTeamSportRating(ctx context.Context, rating TeamSportRating) error
+
 	CreateTournament(ctx context.Context, t Tournament, playerIDs []string, matches []domain.Match) error
+	CreateTeamTournament(ctx context.Context, t Tournament, teamIDs []string, matches []domain.Match) error
 	GetTournamentByID(ctx context.Context, id string) (Tournament, error)
 	ListTournaments(ctx context.Context) ([]Tournament, error)
 	UpdateTournamentStatus(ctx context.Context, tournamentID, status, winnerID string) error
 	ListTournamentPlayers(ctx context.Context, tournamentID string) ([]Player, error)
+	ListTournamentTeams(ctx context.Context, tournamentID string) ([]Team, error)
 
 	GetMatchByID(ctx context.Context, matchID string) (domain.Match, error)
 	ListMatchesByTournament(ctx context.Context, tournamentID string) ([]domain.Match, error)

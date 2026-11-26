@@ -31,6 +31,10 @@ func NewHandler(svc *app.Service) http.Handler {
 	mux.HandleFunc("GET /api/v1/players", s.handleListPlayers)
 	mux.HandleFunc("GET /api/v1/players/{id}", s.handleGetPlayer)
 
+	mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
+	mux.HandleFunc("GET /api/v1/teams", s.handleListTeams)
+	mux.HandleFunc("GET /api/v1/teams/{id}", s.handleGetTeam)
+
 	mux.HandleFunc("GET /api/v1/profiles/{handle}", s.handleGetPublicProfile)
 	mux.HandleFunc("GET /api/v1/leaderboard", s.handleGetLeaderboard)
 	mux.HandleFunc("GET /api/v1/sports", s.handleListSports)

@@ -479,3 +479,113 @@ func TestPerSportEndpoints(t *testing.T) {
 		t.Fatalf("unexpected sport profile response: %+v", profBody)
 	}
 }
+
+func TestTeamEndpointsEndToEnd(t *testing.T) {
+	h := setupTestServer(t)
+
+	createPlayer := func(handle, name string, elo int) string {
+		rec := doJSON(t, h, http.MethodPost, "/api/v1/players", map[string]any{
+			"handle":      handle,
+			"name":        name,
+			"initial_elo": elo,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("createPlayer(%s) status = %d, want 201", handle, rec.Code)
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		decodeBody(t, rec, &out)
+		return out.ID
+	}
+
+	p1 := createPlayer("t_p1", "P1", 1400)
+	p2 := createPlayer("t_p2", "P2", 1200)
+	p3 := createPlayer("t_p3", "P3", 1100)
+	p4 := createPlayer("t_p4", "P4", 1200)
+
+	createTeam := func(name string, members []string) string {
+		rec := doJSON(t, h, http.MethodPost, "/api/v1/teams", map[string]any{
+			"name":       name,
+			"member_ids": members,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("createTeam(%s) status = %d (%s), want 201", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		decodeBody(t, rec, &out)
+		return out.ID
+	}
+
+	team1 := createTeam("Strikers", []string{p1, p2})
+	team2 := createTeam("Defenders", []string{p3, p4})
+
+	listRec := doJSON(t, h, http.MethodGet, "/api/v1/teams?sport=padel", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/teams status = %d, want 200", listRec.Code)
+	}
+	var listBody struct {
+		Teams []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Elo  int    `json:"elo"`
+		} `json:"teams"`
+	}
+	decodeBody(t, listRec, &listBody)
+	if len(listBody.Teams) != 2 || listBody.Teams[0].ID != team1 || listBody.Teams[0].Elo != 1300 {
+		t.Fatalf("expected Strikers #1 with avg Elo 1300, got %+v", listBody.Teams)
+	}
+
+	trnRec := doJSON(t, h, http.MethodPost, "/api/v1/tournaments", map[string]any{
+		"name":              "Team League",
+		"sport":             "padel",
+		"format":            "league",
+		"team_ids":          []string{team2, team1},
+		"seed_by_elo":       true,
+		"update_member_elo": true,
+	})
+	if trnRec.Code != http.StatusCreated {
+		t.Fatalf("create team tournament status = %d (%s), want 201", trnRec.Code, trnRec.Body.String())
+	}
+	var trnDetail struct {
+		Tournament struct {
+			ID              string `json:"id"`
+			ParticipantType string `json:"participant_type"`
+			UpdateMemberElo bool   `json:"update_member_elo"`
+		} `json:"tournament"`
+		Teams []struct {
+			ID string `json:"id"`
+		} `json:"teams"`
+		Matches []struct {
+			ID string `json:"id"`
+		} `json:"matches"`
+	}
+	decodeBody(t, trnRec, &trnDetail)
+	if trnDetail.Tournament.ParticipantType != "team" || !trnDetail.Tournament.UpdateMemberElo || len(trnDetail.Teams) != 2 || trnDetail.Teams[0].ID != team1 {
+		t.Fatalf("unexpected team tournament detail: %+v", trnDetail)
+	}
+
+	reportURL := "/api/v1/tournaments/" + trnDetail.Tournament.ID + "/matches/" + trnDetail.Matches[0].ID + "/report"
+	_ = doJSON(t, h, http.MethodPost, reportURL, map[string]any{"reporter_id": team1, "score_a": 2, "score_b": 0})
+	confirmRec := doJSON(t, h, http.MethodPost, reportURL, map[string]any{"reporter_id": team2, "score_a": 2, "score_b": 0})
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirm team match status = %d (%s), want 200", confirmRec.Code, confirmRec.Body.String())
+	}
+
+	getRec := doJSON(t, h, http.MethodGet, "/api/v1/tournaments/"+trnDetail.Tournament.ID, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET tournament detail status = %d, want 200", getRec.Code)
+	}
+	var loaded struct {
+		Standings []struct {
+			PlayerID string `json:"player_id"`
+			Points   int    `json:"points"`
+		} `json:"standings"`
+	}
+	decodeBody(t, getRec, &loaded)
+	if len(loaded.Standings) != 2 || loaded.Standings[0].PlayerID != team1 || loaded.Standings[0].Points != 3 {
+		t.Fatalf("unexpected team standings: %+v", loaded.Standings)
+	}
+}

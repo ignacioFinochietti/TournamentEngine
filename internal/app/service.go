@@ -214,8 +214,83 @@ func (s *Service) GetPublicProfileByHandleForSport(ctx context.Context, handle, 
 	}, nil
 }
 
+// CreateTeam validates member players and creates a multi-player team.
+func (s *Service) CreateTeam(ctx context.Context, in CreateTeamInput) (Team, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return Team{}, fmt.Errorf("%w: team name is required", ErrInvalidInput)
+	}
+	if len(in.MemberIDs) == 0 {
+		return Team{}, fmt.Errorf("%w: at least one member_id is required", ErrInvalidInput)
+	}
+
+	seen := make(map[string]struct{}, len(in.MemberIDs))
+	memberIDs := make([]string, 0, len(in.MemberIDs))
+	members := make([]Player, 0, len(in.MemberIDs))
+	for _, id := range in.MemberIDs {
+		if strings.TrimSpace(id) == "" {
+			return Team{}, domain.ErrInvalidPlayerID
+		}
+		if _, dup := seen[id]; dup {
+			return Team{}, domain.ErrDuplicatePlayer
+		}
+		seen[id] = struct{}{}
+		p, err := s.store.GetPlayerByID(ctx, id)
+		if err != nil {
+			return Team{}, err
+		}
+		memberIDs = append(memberIDs, id)
+		members = append(members, p)
+	}
+
+	team := Team{
+		ID:        s.newID("tm"),
+		Name:      name,
+		Elo:       averageMemberElo(members),
+		Members:   members,
+		CreatedAt: s.now(),
+	}
+	if err := s.store.InTx(ctx, func(repo Repository) error {
+		return repo.CreateTeam(ctx, team, memberIDs)
+	}); err != nil {
+		return Team{}, err
+	}
+	return team, nil
+}
+
+// GetTeam loads a team by ID and computes its effective Elo globally or for a specific sport.
+func (s *Service) GetTeam(ctx context.Context, id, sport string) (Team, error) {
+	if strings.TrimSpace(id) == "" {
+		return Team{}, fmt.Errorf("%w: team id is required", ErrInvalidInput)
+	}
+	team, err := s.store.GetTeamByID(ctx, id)
+	if err != nil {
+		return Team{}, err
+	}
+	if err := s.hydrateTeamElo(ctx, s.store, &team, NormalizeSport(sport)); err != nil {
+		return Team{}, err
+	}
+	return team, nil
+}
+
+// ListTeams lists all registered teams ordered by effective Elo (global or for sport) descending.
+func (s *Service) ListTeams(ctx context.Context, sport string) ([]Team, error) {
+	teams, err := s.store.ListTeams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sportKey := NormalizeSport(sport)
+	for i := range teams {
+		if err := s.hydrateTeamElo(ctx, s.store, &teams[i], sportKey); err != nil {
+			return nil, err
+		}
+	}
+	sortTeamsByElo(teams)
+	return teams, nil
+}
+
 // CreateTournament validates inputs, generates the tournament schedule via domain rules,
-// and persists tournament, participants, and matches in a single transaction.
+// and persists tournament, participants (players or teams), and matches in a single transaction.
 func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput) (TournamentDetail, error) {
 	name := strings.TrimSpace(in.Name)
 	sport := strings.TrimSpace(in.Sport)
@@ -235,6 +310,17 @@ func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput
 	case domain.FormatSingleElimination, domain.FormatLeague, domain.FormatGroups:
 	default:
 		return TournamentDetail{}, fmt.Errorf("%w: unsupported tournament format %q", ErrInvalidInput, in.Format)
+	}
+
+	if len(in.PlayerIDs) > 0 && len(in.TeamIDs) > 0 {
+		return TournamentDetail{}, fmt.Errorf("%w: provide either player_ids or team_ids, not both", ErrInvalidInput)
+	}
+
+	sportKey := NormalizeSport(sport)
+	tournamentID := s.newID("trn")
+
+	if len(in.TeamIDs) > 0 {
+		return s.createTeamTournament(ctx, tournamentID, name, sport, sportKey, kFactor, in)
 	}
 
 	if len(in.PlayerIDs) < 2 {
@@ -258,7 +344,7 @@ func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput
 		players = append(players, p)
 	}
 
-	if err := s.applySportRatings(ctx, players, NormalizeSport(sport)); err != nil {
+	if err := s.applySportRatings(ctx, players, sportKey); err != nil {
 		return TournamentDetail{}, err
 	}
 
@@ -267,33 +353,22 @@ func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput
 	}
 
 	seededIDs := extractPlayerIDs(players)
-	tournamentID := s.newID("trn")
-
-	var (
-		matches []domain.Match
-		err     error
-	)
-	switch in.Format {
-	case domain.FormatSingleElimination:
-		matches, err = domain.GenerateSingleElimination(tournamentID, seededIDs)
-	case domain.FormatLeague:
-		matches, err = domain.GenerateLeague(tournamentID, seededIDs)
-	case domain.FormatGroups:
-		matches, err = domain.GenerateGroups(tournamentID, seededIDs, in.NumGroups)
-	}
+	matches, err := generateSchedule(tournamentID, in.Format, seededIDs, in.NumGroups)
 	if err != nil {
 		return TournamentDetail{}, err
 	}
 
 	t := Tournament{
-		ID:        tournamentID,
-		Name:      name,
-		Sport:     sport,
-		Format:    in.Format,
-		NumGroups: in.NumGroups,
-		KFactor:   kFactor,
-		Status:    TournamentStatusActive,
-		CreatedAt: s.now(),
+		ID:              tournamentID,
+		Name:            name,
+		Sport:           sport,
+		Format:          in.Format,
+		ParticipantType: ParticipantTypeIndividual,
+		UpdateMemberElo: false,
+		NumGroups:       in.NumGroups,
+		KFactor:         kFactor,
+		Status:          TournamentStatusActive,
+		CreatedAt:       s.now(),
 	}
 	if err := s.store.InTx(ctx, func(repo Repository) error {
 		return repo.CreateTournament(ctx, t, seededIDs, matches)
@@ -301,7 +376,94 @@ func (s *Service) CreateTournament(ctx context.Context, in CreateTournamentInput
 		return TournamentDetail{}, err
 	}
 
-	return buildTournamentDetail(t, players, matches), nil
+	return buildTournamentDetail(t, players, nil, matches), nil
+}
+
+func (s *Service) createTeamTournament(
+	ctx context.Context,
+	tournamentID, name, sport, sportKey string,
+	kFactor float64,
+	in CreateTournamentInput,
+) (TournamentDetail, error) {
+	if len(in.TeamIDs) < 2 {
+		return TournamentDetail{}, domain.ErrInsufficientPlayers
+	}
+	seenTeams := make(map[string]struct{}, len(in.TeamIDs))
+	seenMembers := make(map[string]struct{})
+	teams := make([]Team, 0, len(in.TeamIDs))
+
+	for _, id := range in.TeamIDs {
+		if strings.TrimSpace(id) == "" {
+			return TournamentDetail{}, domain.ErrInvalidPlayerID
+		}
+		if _, dup := seenTeams[id]; dup {
+			return TournamentDetail{}, domain.ErrDuplicatePlayer
+		}
+		seenTeams[id] = struct{}{}
+
+		team, err := s.store.GetTeamByID(ctx, id)
+		if err != nil {
+			return TournamentDetail{}, err
+		}
+		for _, member := range team.Members {
+			if _, overlap := seenMembers[member.ID]; overlap {
+				return TournamentDetail{}, domain.ErrDuplicatePlayer
+			}
+			seenMembers[member.ID] = struct{}{}
+		}
+		if err := s.hydrateTeamElo(ctx, s.store, &team, sportKey); err != nil {
+			return TournamentDetail{}, err
+		}
+		teams = append(teams, team)
+	}
+
+	if in.SeedByElo {
+		sortTeamsByElo(teams)
+	}
+
+	updateMemberElo := true
+	if in.UpdateMemberElo != nil {
+		updateMemberElo = *in.UpdateMemberElo
+	}
+
+	seededTeamIDs := extractTeamIDs(teams)
+	matches, err := generateSchedule(tournamentID, in.Format, seededTeamIDs, in.NumGroups)
+	if err != nil {
+		return TournamentDetail{}, err
+	}
+
+	t := Tournament{
+		ID:              tournamentID,
+		Name:            name,
+		Sport:           sport,
+		Format:          in.Format,
+		ParticipantType: ParticipantTypeTeam,
+		UpdateMemberElo: updateMemberElo,
+		NumGroups:       in.NumGroups,
+		KFactor:         kFactor,
+		Status:          TournamentStatusActive,
+		CreatedAt:       s.now(),
+	}
+	if err := s.store.InTx(ctx, func(repo Repository) error {
+		return repo.CreateTeamTournament(ctx, t, seededTeamIDs, matches)
+	}); err != nil {
+		return TournamentDetail{}, err
+	}
+
+	return buildTournamentDetail(t, collectUniqueTeamMembers(teams), teams, matches), nil
+}
+
+func generateSchedule(tournamentID string, format domain.Format, participantIDs []string, numGroups int) ([]domain.Match, error) {
+	switch format {
+	case domain.FormatSingleElimination:
+		return domain.GenerateSingleElimination(tournamentID, participantIDs)
+	case domain.FormatLeague:
+		return domain.GenerateLeague(tournamentID, participantIDs)
+	case domain.FormatGroups:
+		return domain.GenerateGroups(tournamentID, participantIDs, numGroups)
+	default:
+		return nil, fmt.Errorf("%w: unsupported tournament format %q", ErrInvalidInput, format)
+	}
 }
 
 // ListTournaments returns all tournaments ordered newest first.
@@ -309,7 +471,7 @@ func (s *Service) ListTournaments(ctx context.Context) ([]Tournament, error) {
 	return s.store.ListTournaments(ctx)
 }
 
-// GetTournamentDetail loads a tournament with its seeded players, matches, and computed standings.
+// GetTournamentDetail loads a tournament with its seeded participants, matches, and computed standings.
 func (s *Service) GetTournamentDetail(ctx context.Context, tournamentID string) (TournamentDetail, error) {
 	if strings.TrimSpace(tournamentID) == "" {
 		return TournamentDetail{}, fmt.Errorf("%w: tournament id is required", ErrInvalidInput)
@@ -318,18 +480,32 @@ func (s *Service) GetTournamentDetail(ctx context.Context, tournamentID string) 
 	if err != nil {
 		return TournamentDetail{}, err
 	}
-	players, err := s.store.ListTournamentPlayers(ctx, tournamentID)
-	if err != nil {
-		return TournamentDetail{}, err
-	}
 	matches, err := s.store.ListMatchesByTournament(ctx, tournamentID)
 	if err != nil {
 		return TournamentDetail{}, err
 	}
-	if err := s.applySportRatings(ctx, players, NormalizeSport(t.Sport)); err != nil {
+	sportKey := NormalizeSport(t.Sport)
+	if t.ParticipantType == ParticipantTypeTeam {
+		teams, err := s.store.ListTournamentTeams(ctx, tournamentID)
+		if err != nil {
+			return TournamentDetail{}, err
+		}
+		for i := range teams {
+			if err := s.hydrateTeamElo(ctx, s.store, &teams[i], sportKey); err != nil {
+				return TournamentDetail{}, err
+			}
+		}
+		return buildTournamentDetail(t, collectUniqueTeamMembers(teams), teams, matches), nil
+	}
+
+	players, err := s.store.ListTournamentPlayers(ctx, tournamentID)
+	if err != nil {
 		return TournamentDetail{}, err
 	}
-	return buildTournamentDetail(t, players, matches), nil
+	if err := s.applySportRatings(ctx, players, sportKey); err != nil {
+		return TournamentDetail{}, err
+	}
+	return buildTournamentDetail(t, players, nil, matches), nil
 }
 
 // ReportMatchResult transitions a match on participant submission and, when confirmed,
@@ -409,72 +585,20 @@ func (s *Service) applyMatchMutation(
 			}
 		}
 
-		playerA, err := repo.GetPlayerByID(ctx, match.PlayerA)
-		if err != nil {
-			return err
-		}
-		playerB, err := repo.GetPlayerByID(ctx, match.PlayerB)
-		if err != nil {
-			return err
-		}
-
 		sportKey := NormalizeSport(tournament.Sport)
-		ratingsA, err := repo.GetPlayerSportRatings(ctx, playerA.ID)
-		if err != nil {
-			return err
-		}
-		ratingsB, err := repo.GetPlayerSportRatings(ctx, playerB.ID)
-		if err != nil {
-			return err
-		}
-		sportEloA := effectiveSportElo(playerA, sportKey, ratingsA)
-		sportEloB := effectiveSportElo(playerB, sportKey, ratingsB)
-
 		now := s.now()
 		outcomeA := domain.OutcomeFromScore(match.ScoreA, match.ScoreB)
-		changeA, changeB, err := domain.CalculateElo(
-			match.ID,
-			playerA.ID,
-			playerB.ID,
-			sportEloA,
-			sportEloB,
-			outcomeA,
-			tournament.KFactor,
-			now,
-		)
+
+		var ratingChanges []domain.RatingChange
+		if tournament.ParticipantType == ParticipantTypeTeam {
+			ratingChanges, err = s.applyTeamMatchRatings(ctx, repo, tournament, match, sportKey, outcomeA, now)
+		} else {
+			ratingChanges, err = s.applyPlayerMatchRatings(ctx, repo, tournament, match, sportKey, outcomeA, now)
+		}
 		if err != nil {
 			return err
 		}
-
-		if err := repo.UpsertPlayerSportRating(ctx, SportRating{
-			PlayerID:  playerA.ID,
-			Sport:     sportKey,
-			Elo:       changeA.RatingAfter,
-			UpdatedAt: now,
-		}); err != nil {
-			return err
-		}
-		if err := repo.UpsertPlayerSportRating(ctx, SportRating{
-			PlayerID:  playerB.ID,
-			Sport:     sportKey,
-			Elo:       changeB.RatingAfter,
-			UpdatedAt: now,
-		}); err != nil {
-			return err
-		}
-		if err := repo.UpdatePlayerElo(ctx, playerA.ID, playerA.Elo+changeA.Delta); err != nil {
-			return err
-		}
-		if err := repo.UpdatePlayerElo(ctx, playerB.ID, playerB.Elo+changeB.Delta); err != nil {
-			return err
-		}
-		if err := repo.InsertRatingChange(ctx, tournament.ID, changeA); err != nil {
-			return err
-		}
-		if err := repo.InsertRatingChange(ctx, tournament.ID, changeB); err != nil {
-			return err
-		}
-		out.RatingChanges = []domain.RatingChange{changeA, changeB}
+		out.RatingChanges = ratingChanges
 
 		status, winnerID, completed, err := s.checkCompletion(ctx, repo, tournament, match)
 		if err != nil {
@@ -520,17 +644,331 @@ func (s *Service) checkCompletion(
 	}
 
 	if tournament.Format == domain.FormatLeague {
-		players, err := repo.ListTournamentPlayers(ctx, tournament.ID)
-		if err != nil {
-			return "", "", false, err
+		var participantIDs []string
+		if tournament.ParticipantType == ParticipantTypeTeam {
+			teams, err := repo.ListTournamentTeams(ctx, tournament.ID)
+			if err != nil {
+				return "", "", false, err
+			}
+			participantIDs = extractTeamIDs(teams)
+		} else {
+			players, err := repo.ListTournamentPlayers(ctx, tournament.ID)
+			if err != nil {
+				return "", "", false, err
+			}
+			participantIDs = extractPlayerIDs(players)
 		}
-		standings := domain.LeagueStandings(extractPlayerIDs(players), matches, domain.DefaultPointsConfig())
+		standings := domain.LeagueStandings(participantIDs, matches, domain.DefaultPointsConfig())
 		if len(standings) > 0 {
 			winnerID = standings[0].PlayerID
 		}
 	}
 
 	return TournamentStatusCompleted, winnerID, true, nil
+}
+
+func (s *Service) applyPlayerMatchRatings(
+	ctx context.Context,
+	repo Repository,
+	tournament Tournament,
+	match domain.Match,
+	sportKey string,
+	outcomeA domain.Outcome,
+	now time.Time,
+) ([]domain.RatingChange, error) {
+	playerA, err := repo.GetPlayerByID(ctx, match.PlayerA)
+	if err != nil {
+		return nil, err
+	}
+	playerB, err := repo.GetPlayerByID(ctx, match.PlayerB)
+	if err != nil {
+		return nil, err
+	}
+	ratingsA, err := repo.GetPlayerSportRatings(ctx, playerA.ID)
+	if err != nil {
+		return nil, err
+	}
+	ratingsB, err := repo.GetPlayerSportRatings(ctx, playerB.ID)
+	if err != nil {
+		return nil, err
+	}
+	sportEloA := effectiveSportElo(playerA, sportKey, ratingsA)
+	sportEloB := effectiveSportElo(playerB, sportKey, ratingsB)
+
+	changeA, changeB, err := domain.CalculateElo(
+		match.ID,
+		playerA.ID,
+		playerB.ID,
+		sportEloA,
+		sportEloB,
+		outcomeA,
+		tournament.KFactor,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := repo.UpsertPlayerSportRating(ctx, SportRating{
+		PlayerID:  playerA.ID,
+		Sport:     sportKey,
+		Elo:       changeA.RatingAfter,
+		UpdatedAt: now,
+	}); err != nil {
+		return nil, err
+	}
+	if err := repo.UpsertPlayerSportRating(ctx, SportRating{
+		PlayerID:  playerB.ID,
+		Sport:     sportKey,
+		Elo:       changeB.RatingAfter,
+		UpdatedAt: now,
+	}); err != nil {
+		return nil, err
+	}
+	if err := repo.UpdatePlayerElo(ctx, playerA.ID, playerA.Elo+changeA.Delta); err != nil {
+		return nil, err
+	}
+	if err := repo.UpdatePlayerElo(ctx, playerB.ID, playerB.Elo+changeB.Delta); err != nil {
+		return nil, err
+	}
+	if err := repo.InsertRatingChange(ctx, tournament.ID, changeA); err != nil {
+		return nil, err
+	}
+	if err := repo.InsertRatingChange(ctx, tournament.ID, changeB); err != nil {
+		return nil, err
+	}
+	return []domain.RatingChange{changeA, changeB}, nil
+}
+
+func (s *Service) applyTeamMatchRatings(
+	ctx context.Context,
+	repo Repository,
+	tournament Tournament,
+	match domain.Match,
+	sportKey string,
+	outcomeA domain.Outcome,
+	now time.Time,
+) ([]domain.RatingChange, error) {
+	teamA, err := repo.GetTeamByID(ctx, match.PlayerA)
+	if err != nil {
+		return nil, err
+	}
+	teamB, err := repo.GetTeamByID(ctx, match.PlayerB)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hydrateTeamElo(ctx, repo, &teamA, sportKey); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateTeamElo(ctx, repo, &teamB, sportKey); err != nil {
+		return nil, err
+	}
+
+	changeA, changeB, err := domain.CalculateElo(
+		match.ID,
+		teamA.ID,
+		teamB.ID,
+		teamA.Elo,
+		teamB.Elo,
+		outcomeA,
+		tournament.KFactor,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := repo.UpsertTeamSportRating(ctx, TeamSportRating{
+		TeamID:    teamA.ID,
+		Sport:     sportKey,
+		Elo:       changeA.RatingAfter,
+		UpdatedAt: now,
+	}); err != nil {
+		return nil, err
+	}
+	if err := repo.UpsertTeamSportRating(ctx, TeamSportRating{
+		TeamID:    teamB.ID,
+		Sport:     sportKey,
+		Elo:       changeB.RatingAfter,
+		UpdatedAt: now,
+	}); err != nil {
+		return nil, err
+	}
+
+	changes := []domain.RatingChange{changeA, changeB}
+	if !tournament.UpdateMemberElo {
+		return changes, nil
+	}
+
+	oppForA := leadMemberID(teamB.Members)
+	oppForB := leadMemberID(teamA.Members)
+	changesA, err := propagateTeamDeltaToRatedMembers(
+		ctx, repo, tournament.ID, match.ID, sportKey,
+		teamA.Members, oppForA, changeA.Delta, changeA.Outcome, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	changesB, err := propagateTeamDeltaToRatedMembers(
+		ctx, repo, tournament.ID, match.ID, sportKey,
+		teamB.Members, oppForB, changeB.Delta, changeB.Outcome, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	changes = append(changes, changesA...)
+	changes = append(changes, changesB...)
+	return changes, nil
+}
+
+func propagateTeamDeltaToRatedMembers(
+	ctx context.Context,
+	repo Repository,
+	tournamentID, matchID, sportKey string,
+	members []Player,
+	opponentLeadID string,
+	delta int,
+	outcome domain.Outcome,
+	now time.Time,
+) ([]domain.RatingChange, error) {
+	var propagated []domain.RatingChange
+	for _, member := range members {
+		ratings, err := repo.GetPlayerSportRatings(ctx, member.ID)
+		if err != nil {
+			return nil, err
+		}
+		existing, found := findSportRating(ratings, sportKey)
+		if !found {
+			continue
+		}
+		newSportElo := existing.Elo + delta
+		if err := repo.UpsertPlayerSportRating(ctx, SportRating{
+			PlayerID:  member.ID,
+			Sport:     sportKey,
+			Elo:       newSportElo,
+			UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := repo.UpdatePlayerElo(ctx, member.ID, member.Elo+delta); err != nil {
+			return nil, err
+		}
+		change := domain.RatingChange{
+			PlayerID:     member.ID,
+			OpponentID:   opponentLeadID,
+			MatchID:      matchID,
+			RatingBefore: existing.Elo,
+			RatingAfter:  newSportElo,
+			Delta:        delta,
+			Outcome:      outcome,
+			RecordedAt:   now,
+		}
+		if err := repo.InsertRatingChange(ctx, tournamentID, change); err != nil {
+			return nil, err
+		}
+		propagated = append(propagated, change)
+	}
+	return propagated, nil
+}
+
+func leadMemberID(members []Player) string {
+	if len(members) == 0 {
+		return ""
+	}
+	return members[0].ID
+}
+
+func findSportRating(ratings []SportRating, sportKey string) (SportRating, bool) {
+	for _, r := range ratings {
+		if r.Sport == sportKey {
+			return r, true
+		}
+	}
+	return SportRating{}, false
+}
+
+func averageMemberElo(members []Player) int {
+	if len(members) == 0 {
+		return domain.DefaultRating
+	}
+	sum := 0
+	for _, m := range members {
+		sum += m.Elo
+	}
+	return int(math.Round(float64(sum) / float64(len(members))))
+}
+
+func (s *Service) hydrateTeamElo(ctx context.Context, repo Repository, team *Team, sportKey string) error {
+	if sportKey == "" {
+		team.Elo = averageMemberElo(team.Members)
+		return nil
+	}
+
+	sum := 0
+	var latestMemberUpdate time.Time
+	for i := range team.Members {
+		ratings, err := repo.GetPlayerSportRatings(ctx, team.Members[i].ID)
+		if err != nil {
+			return err
+		}
+		if r, found := findSportRating(ratings, sportKey); found {
+			if r.UpdatedAt.After(latestMemberUpdate) {
+				latestMemberUpdate = r.UpdatedAt
+			}
+		}
+		sportElo := effectiveSportElo(team.Members[i], sportKey, ratings)
+		team.Members[i].Elo = sportElo
+		sum += sportElo
+	}
+
+	memberAvg := domain.DefaultRating
+	if len(team.Members) > 0 {
+		memberAvg = int(math.Round(float64(sum) / float64(len(team.Members))))
+	}
+
+	teamRating, found, err := repo.GetTeamSportRating(ctx, team.ID, sportKey)
+	if err != nil {
+		return err
+	}
+	if found && (latestMemberUpdate.IsZero() || !latestMemberUpdate.After(teamRating.UpdatedAt)) {
+		team.Elo = teamRating.Elo
+		return nil
+	}
+	team.Elo = memberAvg
+	return nil
+}
+
+func sortTeamsByElo(teams []Team) {
+	slices.SortFunc(teams, func(a, b Team) int {
+		if c := cmp.Compare(b.Elo, a.Elo); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+}
+
+func extractTeamIDs(teams []Team) []string {
+	ids := make([]string, len(teams))
+	for i, t := range teams {
+		ids[i] = t.ID
+	}
+	return ids
+}
+
+func collectUniqueTeamMembers(teams []Team) []Player {
+	seen := make(map[string]struct{})
+	members := []Player{}
+	for _, team := range teams {
+		for _, m := range team.Members {
+			if _, ok := seen[m.ID]; !ok {
+				seen[m.ID] = struct{}{}
+				members = append(members, m)
+			}
+		}
+	}
+	return members
 }
 
 // NormalizeSport produces the canonical lowercase single-spaced key for a sport name.
@@ -682,17 +1120,26 @@ func buildLeaderboard(players []Player, history []RatingHistoryEntry) []Leaderbo
 	return board
 }
 
-func buildTournamentDetail(t Tournament, players []Player, matches []domain.Match) TournamentDetail {
+func buildTournamentDetail(t Tournament, players []Player, teams []Team, matches []domain.Match) TournamentDetail {
 	if players == nil {
 		players = []Player{}
+	}
+	if teams == nil {
+		teams = []Team{}
 	}
 	if matches == nil {
 		matches = []domain.Match{}
 	}
 
+	participantIDs := extractPlayerIDs(players)
+	if t.ParticipantType == ParticipantTypeTeam {
+		participantIDs = extractTeamIDs(teams)
+	}
+
 	detail := TournamentDetail{
 		Tournament:     t,
 		Players:        players,
+		Teams:          teams,
 		Matches:        matches,
 		Standings:      []domain.Standing{},
 		GroupStandings: map[string][]domain.Standing{},
@@ -700,15 +1147,15 @@ func buildTournamentDetail(t Tournament, players []Player, matches []domain.Matc
 
 	switch t.Format {
 	case domain.FormatLeague:
-		detail.Standings = domain.LeagueStandings(extractPlayerIDs(players), matches, domain.DefaultPointsConfig())
+		detail.Standings = domain.LeagueStandings(participantIDs, matches, domain.DefaultPointsConfig())
 	case domain.FormatGroups:
 		byGroup := make(map[string][]domain.Match)
 		for _, m := range matches {
 			byGroup[m.Group] = append(byGroup[m.Group], m)
 		}
 		for group, gMatches := range byGroup {
-			groupPlayers := collectMatchPlayers(gMatches)
-			detail.GroupStandings[group] = domain.LeagueStandings(groupPlayers, gMatches, domain.DefaultPointsConfig())
+			groupParticipants := collectMatchPlayers(gMatches)
+			detail.GroupStandings[group] = domain.LeagueStandings(groupParticipants, gMatches, domain.DefaultPointsConfig())
 		}
 	}
 

@@ -15,9 +15,13 @@ type stubState struct {
 	players           map[string]Player
 	byHandle          map[string]string
 	sportRatings      map[string]map[string]SportRating
+	teams             map[string]Team
+	teamMembers       map[string][]string
+	teamSportRatings  map[string]map[string]TeamSportRating
 	tournaments       map[string]Tournament
 	tournamentOrder   []string
 	tournamentPlayers map[string][]string
+	tournamentTeams   map[string][]string
 	matches           map[string]domain.Match
 	tournamentMatches map[string][]string
 	history           []RatingHistoryEntry
@@ -29,8 +33,12 @@ func newStubState() stubState {
 		players:           make(map[string]Player),
 		byHandle:          make(map[string]string),
 		sportRatings:      make(map[string]map[string]SportRating),
+		teams:             make(map[string]Team),
+		teamMembers:       make(map[string][]string),
+		teamSportRatings:  make(map[string]map[string]TeamSportRating),
 		tournaments:       make(map[string]Tournament),
 		tournamentPlayers: make(map[string][]string),
+		tournamentTeams:   make(map[string][]string),
 		matches:           make(map[string]domain.Match),
 		tournamentMatches: make(map[string][]string),
 		nextHistoryID:     1,
@@ -45,10 +53,21 @@ func (s stubState) clone() stubState {
 		cp.sportRatings[pid] = make(map[string]SportRating, len(bySport))
 		maps.Copy(cp.sportRatings[pid], bySport)
 	}
+	maps.Copy(cp.teams, s.teams)
+	for tid, mids := range s.teamMembers {
+		cp.teamMembers[tid] = slices.Clone(mids)
+	}
+	for tid, bySport := range s.teamSportRatings {
+		cp.teamSportRatings[tid] = make(map[string]TeamSportRating, len(bySport))
+		maps.Copy(cp.teamSportRatings[tid], bySport)
+	}
 	maps.Copy(cp.tournaments, s.tournaments)
 	cp.tournamentOrder = slices.Clone(s.tournamentOrder)
 	for k, v := range s.tournamentPlayers {
 		cp.tournamentPlayers[k] = slices.Clone(v)
+	}
+	for k, v := range s.tournamentTeams {
+		cp.tournamentTeams[k] = slices.Clone(v)
 	}
 	maps.Copy(cp.matches, s.matches)
 	for k, v := range s.tournamentMatches {
@@ -285,6 +304,84 @@ func cmpCompareStrings(a, b string) int {
 		return 1
 	}
 	return 0
+}
+
+func (s *stubStore) CreateTeam(_ context.Context, team Team, memberIDs []string) error {
+	s.state.teams[team.ID] = team
+	s.state.teamMembers[team.ID] = slices.Clone(memberIDs)
+	return nil
+}
+
+func (s *stubStore) GetTeamByID(_ context.Context, id string) (Team, error) {
+	team, ok := s.state.teams[id]
+	if !ok {
+		return Team{}, ErrNotFound
+	}
+	memberIDs := s.state.teamMembers[id]
+	members := make([]Player, len(memberIDs))
+	for i, pid := range memberIDs {
+		members[i] = s.state.players[pid]
+	}
+	team.Members = members
+	return team, nil
+}
+
+func (s *stubStore) ListTeams(ctx context.Context) ([]Team, error) {
+	out := make([]Team, 0, len(s.state.teams))
+	for id := range s.state.teams {
+		team, err := s.GetTeamByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, team)
+	}
+	return out, nil
+}
+
+func (s *stubStore) GetTeamSportRating(_ context.Context, teamID, sport string) (TeamSportRating, bool, error) {
+	bySport := s.state.teamSportRatings[teamID]
+	r, ok := bySport[sport]
+	return r, ok, nil
+}
+
+func (s *stubStore) UpsertTeamSportRating(_ context.Context, rating TeamSportRating) error {
+	if _, ok := s.state.teams[rating.TeamID]; !ok {
+		return ErrNotFound
+	}
+	bySport, ok := s.state.teamSportRatings[rating.TeamID]
+	if !ok {
+		bySport = make(map[string]TeamSportRating)
+		s.state.teamSportRatings[rating.TeamID] = bySport
+	}
+	bySport[rating.Sport] = rating
+	return nil
+}
+
+func (s *stubStore) CreateTeamTournament(_ context.Context, t Tournament, teamIDs []string, matches []domain.Match) error {
+	s.state.tournaments[t.ID] = t
+	s.state.tournamentOrder = append(s.state.tournamentOrder, t.ID)
+	s.state.tournamentTeams[t.ID] = slices.Clone(teamIDs)
+	for _, m := range matches {
+		s.state.matches[m.ID] = m
+		s.state.tournamentMatches[t.ID] = append(s.state.tournamentMatches[t.ID], m.ID)
+	}
+	return nil
+}
+
+func (s *stubStore) ListTournamentTeams(ctx context.Context, tournamentID string) ([]Team, error) {
+	ids, ok := s.state.tournamentTeams[tournamentID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]Team, 0, len(ids))
+	for _, id := range ids {
+		team, err := s.GetTeamByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, team)
+	}
+	return out, nil
 }
 
 func (s *stubStore) ListRatingHistoryByPlayer(_ context.Context, playerID string) ([]RatingHistoryEntry, error) {
@@ -828,5 +925,146 @@ func TestPerSportEloIsolationAndSeeding(t *testing.T) {
 	}
 	if alicePadel.Rank != 2 || alicePadel.Stats.Played != 1 || alicePadel.Stats.Losses != 1 || len(alicePadel.RatingHistory) != 1 || alicePadel.RatingHistory[0].Sport != "Padel" {
 		t.Fatalf("unexpected alice padel profile: %+v", alicePadel)
+	}
+}
+
+func TestTeamSeedingByMemberEloAndConditionalMemberUpdate(t *testing.T) {
+	ctx := context.Background()
+	store := newStubStore()
+	svc := newTestService(store)
+
+	alice, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "alice", Name: "Alice"})
+	bob, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "bob", Name: "Bob"})
+	carol, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "carol", Name: "Carol"})
+	dave, _ := svc.CreatePlayer(ctx, CreatePlayerInput{Handle: "dave", Name: "Dave"})
+
+	// Give Alice (>1200) and Bob (<1200) an existing individual Padel rating; leave Carol and Dave unrated in Padel.
+	seedTourney, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Padel Warmup",
+		Sport:     "Padel",
+		Format:    domain.FormatSingleElimination,
+		PlayerIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament warmup failed: %v", err)
+	}
+	wm := seedTourney.Matches[0]
+	sA, sB := 2, 0
+	if wm.PlayerA == bob.ID {
+		sA, sB = 0, 2
+	}
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: seedTourney.Tournament.ID, MatchID: wm.ID, ReporterID: wm.PlayerA, ScoreA: sA, ScoreB: sB})
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: seedTourney.Tournament.ID, MatchID: wm.ID, ReporterID: wm.PlayerB, ScoreA: sA, ScoreB: sB})
+
+	aliceAfterWarmup, _ := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
+	bobAfterWarmup, _ := svc.GetPublicProfileByHandleForSport(ctx, "bob", "padel")
+
+	teamHigh, err := svc.CreateTeam(ctx, CreateTeamInput{
+		Name:      "Team Alice+Carol",
+		MemberIDs: []string{alice.ID, carol.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTeam high failed: %v", err)
+	}
+	teamLow, err := svc.CreateTeam(ctx, CreateTeamInput{
+		Name:      "Team Bob+Dave",
+		MemberIDs: []string{bob.ID, dave.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTeam low failed: %v", err)
+	}
+
+	// Verify overlapping player across teams is rejected.
+	teamOverlap, _ := svc.CreateTeam(ctx, CreateTeamInput{
+		Name:      "Overlap",
+		MemberIDs: []string{alice.ID, dave.ID},
+	})
+	if _, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:    "Bad Overlap",
+		Sport:   "Padel",
+		Format:  domain.FormatSingleElimination,
+		TeamIDs: []string{teamHigh.ID, teamOverlap.ID},
+	}); !errors.Is(err, domain.ErrDuplicatePlayer) {
+		t.Fatalf("expected ErrDuplicatePlayer for overlapping team member, got %v", err)
+	}
+
+	// Pass lower-seeded team first and confirm seed_by_elo orders Team Alice+Carol #1 via members' Padel Elo.
+	cup, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:      "Padel Doubles",
+		Sport:     "Padel",
+		Format:    domain.FormatSingleElimination,
+		TeamIDs:   []string{teamLow.ID, teamHigh.ID},
+		SeedByElo: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament team failed: %v", err)
+	}
+	if cup.Tournament.ParticipantType != ParticipantTypeTeam || !cup.Tournament.UpdateMemberElo {
+		t.Fatalf("expected team tournament with UpdateMemberElo=true by default, got %+v", cup.Tournament)
+	}
+	if len(cup.Teams) != 2 || cup.Teams[0].ID != teamHigh.ID {
+		t.Fatalf("expected %s seeded #1 via member Padel Elo, got %+v", teamHigh.ID, cup.Teams)
+	}
+	if cup.Teams[0].Elo <= domain.DefaultRating || cup.Teams[1].Elo >= domain.DefaultRating {
+		t.Fatalf("unexpected team seeded Elos: high=%d low=%d", cup.Teams[0].Elo, cup.Teams[1].Elo)
+	}
+
+	// Team Alice+Carol beats Team Bob+Dave -> Alice & Bob (rated in padel) update; Carol & Dave (unrated) stay untouched!
+	m := cup.Matches[0]
+	tA, tB := 2, 1
+	if m.PlayerA != teamHigh.ID {
+		tA, tB = 1, 2
+	}
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: cup.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerA, ScoreA: tA, ScoreB: tB})
+	out, err := svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: cup.Tournament.ID, MatchID: m.ID, ReporterID: m.PlayerB, ScoreA: tA, ScoreB: tB})
+	if err != nil {
+		t.Fatalf("confirm team match failed: %v", err)
+	}
+	// 2 team changes + 2 rated member changes (Alice + Bob), excluding Carol & Dave.
+	if len(out.RatingChanges) != 4 {
+		t.Fatalf("expected 4 rating changes (2 teams + 2 rated members), got %d: %+v", len(out.RatingChanges), out.RatingChanges)
+	}
+
+	aliceAfterTeam, _ := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
+	bobAfterTeam, _ := svc.GetPublicProfileByHandleForSport(ctx, "bob", "padel")
+	if aliceAfterTeam.Player.Elo <= aliceAfterWarmup.Player.Elo {
+		t.Errorf("expected Alice Padel Elo to rise from %d, got %d", aliceAfterWarmup.Player.Elo, aliceAfterTeam.Player.Elo)
+	}
+	if bobAfterTeam.Player.Elo >= bobAfterWarmup.Player.Elo {
+		t.Errorf("expected Bob Padel Elo to drop from %d, got %d", bobAfterWarmup.Player.Elo, bobAfterTeam.Player.Elo)
+	}
+	carolRatings, _ := store.GetPlayerSportRatings(ctx, carol.ID)
+	daveRatings, _ := store.GetPlayerSportRatings(ctx, dave.ID)
+	if len(carolRatings) != 0 || len(daveRatings) != 0 {
+		t.Fatalf("unrated members must stay unrated after team match: carol=%+v dave=%+v", carolRatings, daveRatings)
+	}
+
+	// Second tournament with UpdateMemberElo = false: only team sport Elo changes; individual Elo stays frozen.
+	disableMember := false
+	frozenCup, err := svc.CreateTournament(ctx, CreateTournamentInput{
+		Name:            "Exhibition Doubles",
+		Sport:           "Padel",
+		Format:          domain.FormatSingleElimination,
+		TeamIDs:         []string{teamHigh.ID, teamLow.ID},
+		UpdateMemberElo: &disableMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateTournament update_member_elo=false failed: %v", err)
+	}
+	if frozenCup.Tournament.UpdateMemberElo {
+		t.Fatalf("expected UpdateMemberElo=false, got true")
+	}
+	fm := frozenCup.Matches[0]
+	_, _ = svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: frozenCup.Tournament.ID, MatchID: fm.ID, ReporterID: fm.PlayerA, ScoreA: 0, ScoreB: 2})
+	frozenOut, err := svc.ReportMatchResult(ctx, ReportMatchInput{TournamentID: frozenCup.Tournament.ID, MatchID: fm.ID, ReporterID: fm.PlayerB, ScoreA: 0, ScoreB: 2})
+	if err != nil {
+		t.Fatalf("confirm frozen match failed: %v", err)
+	}
+	if len(frozenOut.RatingChanges) != 2 {
+		t.Fatalf("expected only 2 team rating changes when update_member_elo=false, got %d", len(frozenOut.RatingChanges))
+	}
+	aliceFrozen, _ := svc.GetPublicProfileByHandleForSport(ctx, "alice", "padel")
+	if aliceFrozen.Player.Elo != aliceAfterTeam.Player.Elo {
+		t.Errorf("Alice Padel Elo mutated despite update_member_elo=false: got %d, want %d", aliceFrozen.Player.Elo, aliceAfterTeam.Player.Elo)
 	}
 }

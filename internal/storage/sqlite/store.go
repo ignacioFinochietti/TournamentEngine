@@ -69,11 +69,54 @@ func Open(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := ensureTournamentColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate tournaments columns: %w", err)
+	}
 
 	return &Store{
 		repo: &repo{q: db},
 		db:   db,
 	}, nil
+}
+
+func ensureTournamentColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(tournaments)`)
+	if err != nil {
+		return err
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, typ  string
+			notNull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if !cols["participant_type"] {
+		if _, err := db.Exec(`ALTER TABLE tournaments ADD COLUMN participant_type TEXT NOT NULL DEFAULT 'individual'`); err != nil {
+			return err
+		}
+	}
+	if !cols["update_member_elo"] {
+		if _, err := db.Exec(`ALTER TABLE tournaments ADD COLUMN update_member_elo INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection pool.
@@ -259,23 +302,189 @@ func (r *repo) ListDistinctSports(ctx context.Context) ([]string, error) {
 	return sports, nil
 }
 
-func (r *repo) CreateTournament(ctx context.Context, t app.Tournament, playerIDs []string, matches []domain.Match) error {
+func (r *repo) CreateTeam(ctx context.Context, team app.Team, memberIDs []string) error {
+	if _, err := r.q.ExecContext(
+		ctx,
+		`INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)`,
+		team.ID, team.Name, formatTime(team.CreatedAt),
+	); err != nil {
+		return mapSQLiteErr(err)
+	}
+	for idx, pid := range memberIDs {
+		if _, err := r.q.ExecContext(
+			ctx,
+			`INSERT INTO team_members (team_id, player_id, position) VALUES (?, ?, ?)`,
+			team.ID, pid, idx+1,
+		); err != nil {
+			return mapSQLiteErr(err)
+		}
+	}
+	return nil
+}
+
+func (r *repo) GetTeamByID(ctx context.Context, id string) (app.Team, error) {
+	var (
+		team    app.Team
+		created string
+	)
+	row := r.q.QueryRowContext(
+		ctx,
+		`SELECT id, name, created_at FROM teams WHERE id = ?`,
+		id,
+	)
+	if err := row.Scan(&team.ID, &team.Name, &created); err != nil {
+		return app.Team{}, mapSQLiteErr(err)
+	}
+	ts, err := parseTime(created)
+	if err != nil {
+		return app.Team{}, err
+	}
+	team.CreatedAt = ts
+	members, err := r.listTeamMembers(ctx, team.ID)
+	if err != nil {
+		return app.Team{}, err
+	}
+	team.Members = members
+	return team, nil
+}
+
+func (r *repo) ListTeams(ctx context.Context) ([]app.Team, error) {
+	rows, err := r.q.QueryContext(ctx, `SELECT id, name, created_at FROM teams ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	teams := []app.Team{}
+	for rows.Next() {
+		var (
+			t       app.Team
+			created string
+		)
+		if err := rows.Scan(&t.ID, &t.Name, &created); err != nil {
+			return nil, err
+		}
+		ts, err := parseTime(created)
+		if err != nil {
+			return nil, err
+		}
+		t.CreatedAt = ts
+		teams = append(teams, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range teams {
+		members, err := r.listTeamMembers(ctx, teams[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		teams[i].Members = members
+	}
+	return teams, nil
+}
+
+func (r *repo) listTeamMembers(ctx context.Context, teamID string) ([]app.Player, error) {
+	rows, err := r.q.QueryContext(
+		ctx,
+		`SELECT p.id, p.handle, p.name, p.elo, p.created_at
+		 FROM players p
+		 JOIN team_members tm ON tm.player_id = p.id
+		 WHERE tm.team_id = ?
+		 ORDER BY tm.position ASC`,
+		teamID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	members := []app.Player{}
+	for rows.Next() {
+		p, err := scanPlayer(rows)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+func (r *repo) GetTeamSportRating(ctx context.Context, teamID, sport string) (app.TeamSportRating, bool, error) {
+	var (
+		sr      app.TeamSportRating
+		updated string
+	)
+	row := r.q.QueryRowContext(
+		ctx,
+		`SELECT team_id, sport, elo, updated_at FROM team_sport_ratings WHERE team_id = ? AND sport = ?`,
+		teamID, sport,
+	)
+	if err := row.Scan(&sr.TeamID, &sr.Sport, &sr.Elo, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return app.TeamSportRating{}, false, nil
+		}
+		return app.TeamSportRating{}, false, err
+	}
+	ts, err := parseTime(updated)
+	if err != nil {
+		return app.TeamSportRating{}, false, err
+	}
+	sr.UpdatedAt = ts
+	return sr, true, nil
+}
+
+func (r *repo) UpsertTeamSportRating(ctx context.Context, rating app.TeamSportRating) error {
 	_, err := r.q.ExecContext(
 		ctx,
-		`INSERT INTO tournaments (id, name, sport, format, num_groups, k_factor, status, winner_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, t.Sport, string(t.Format), t.NumGroups, t.KFactor, t.Status, t.WinnerID, formatTime(t.CreatedAt),
+		`INSERT INTO team_sport_ratings (team_id, sport, elo, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(team_id, sport) DO UPDATE SET
+		     elo = excluded.elo,
+		     updated_at = excluded.updated_at`,
+		rating.TeamID, rating.Sport, rating.Elo, formatTime(rating.UpdatedAt),
 	)
 	if err != nil {
 		return mapSQLiteErr(err)
 	}
+	return nil
+}
 
-	for idx, pid := range playerIDs {
-		if _, err := r.q.ExecContext(
-			ctx,
-			`INSERT INTO tournament_players (tournament_id, player_id, seed) VALUES (?, ?, ?)`,
-			t.ID, pid, idx+1,
-		); err != nil {
+func (r *repo) CreateTournament(ctx context.Context, t app.Tournament, playerIDs []string, matches []domain.Match) error {
+	return r.insertTournament(ctx, t, false, playerIDs, matches)
+}
+
+func (r *repo) CreateTeamTournament(ctx context.Context, t app.Tournament, teamIDs []string, matches []domain.Match) error {
+	return r.insertTournament(ctx, t, true, teamIDs, matches)
+}
+
+func (r *repo) insertTournament(ctx context.Context, t app.Tournament, isTeam bool, participantIDs []string, matches []domain.Match) error {
+	participantType := t.ParticipantType
+	if participantType == "" {
+		participantType = app.ParticipantTypeIndividual
+	}
+	if _, err := r.q.ExecContext(
+		ctx,
+		`INSERT INTO tournaments (
+			id, name, sport, format, participant_type, update_member_elo,
+			num_groups, k_factor, status, winner_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Name, t.Sport, string(t.Format), participantType, boolToInt(t.UpdateMemberElo),
+		t.NumGroups, t.KFactor, t.Status, t.WinnerID, formatTime(t.CreatedAt),
+	); err != nil {
+		return mapSQLiteErr(err)
+	}
+
+	seedQuery := `INSERT INTO tournament_players (tournament_id, player_id, seed) VALUES (?, ?, ?)`
+	if isTeam {
+		seedQuery = `INSERT INTO tournament_teams (tournament_id, team_id, seed) VALUES (?, ?, ?)`
+	}
+	for idx, pid := range participantIDs {
+		if _, err := r.q.ExecContext(ctx, seedQuery, t.ID, pid, idx+1); err != nil {
 			return mapSQLiteErr(err)
 		}
 	}
@@ -307,7 +516,7 @@ func (r *repo) CreateTournament(ctx context.Context, t app.Tournament, playerIDs
 func (r *repo) GetTournamentByID(ctx context.Context, id string) (app.Tournament, error) {
 	row := r.q.QueryRowContext(
 		ctx,
-		`SELECT id, name, sport, format, num_groups, k_factor, status, winner_id, created_at
+		`SELECT id, name, sport, format, participant_type, update_member_elo, num_groups, k_factor, status, winner_id, created_at
 		 FROM tournaments WHERE id = ?`,
 		id,
 	)
@@ -317,7 +526,7 @@ func (r *repo) GetTournamentByID(ctx context.Context, id string) (app.Tournament
 func (r *repo) ListTournaments(ctx context.Context) ([]app.Tournament, error) {
 	rows, err := r.q.QueryContext(
 		ctx,
-		`SELECT id, name, sport, format, num_groups, k_factor, status, winner_id, created_at
+		`SELECT id, name, sport, format, participant_type, update_member_elo, num_groups, k_factor, status, winner_id, created_at
 		 FROM tournaments ORDER BY created_at DESC, id DESC`,
 	)
 	if err != nil {
@@ -337,6 +546,51 @@ func (r *repo) ListTournaments(ctx context.Context) ([]app.Tournament, error) {
 		return nil, err
 	}
 	return tournaments, nil
+}
+
+func (r *repo) ListTournamentTeams(ctx context.Context, tournamentID string) ([]app.Team, error) {
+	rows, err := r.q.QueryContext(
+		ctx,
+		`SELECT tm.id, tm.name, tm.created_at
+		 FROM teams tm
+		 JOIN tournament_teams tt ON tt.team_id = tm.id
+		 WHERE tt.tournament_id = ?
+		 ORDER BY tt.seed ASC`,
+		tournamentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	teams := []app.Team{}
+	for rows.Next() {
+		var (
+			t       app.Team
+			created string
+		)
+		if err := rows.Scan(&t.ID, &t.Name, &created); err != nil {
+			return nil, err
+		}
+		ts, err := parseTime(created)
+		if err != nil {
+			return nil, err
+		}
+		t.CreatedAt = ts
+		teams = append(teams, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range teams {
+		members, err := r.listTeamMembers(ctx, teams[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		teams[i].Members = members
+	}
+	return teams, nil
 }
 
 func (r *repo) UpdateTournamentStatus(ctx context.Context, tournamentID, status, winnerID string) error {
@@ -540,11 +794,16 @@ func scanPlayer(row rowScanner) (app.Player, error) {
 
 func scanTournament(row rowScanner) (app.Tournament, error) {
 	var (
-		t       app.Tournament
-		format  string
-		created string
+		t               app.Tournament
+		format          string
+		participantType string
+		updateMemberInt int
+		created         string
 	)
-	if err := row.Scan(&t.ID, &t.Name, &t.Sport, &format, &t.NumGroups, &t.KFactor, &t.Status, &t.WinnerID, &created); err != nil {
+	if err := row.Scan(
+		&t.ID, &t.Name, &t.Sport, &format, &participantType, &updateMemberInt,
+		&t.NumGroups, &t.KFactor, &t.Status, &t.WinnerID, &created,
+	); err != nil {
 		return app.Tournament{}, mapSQLiteErr(err)
 	}
 	ts, err := parseTime(created)
@@ -552,6 +811,11 @@ func scanTournament(row rowScanner) (app.Tournament, error) {
 		return app.Tournament{}, err
 	}
 	t.Format = domain.Format(format)
+	if participantType == "" {
+		participantType = app.ParticipantTypeIndividual
+	}
+	t.ParticipantType = participantType
+	t.UpdateMemberElo = updateMemberInt != 0
 	t.CreatedAt = ts
 	return t, nil
 }
