@@ -222,4 +222,54 @@ describe('API client', () => {
       message: 'player handle already exists',
     } satisfies Partial<ApiClientError>);
   });
+
+  it('supports listSports and optional sport query filters on leaderboard and profile', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ sports: ['football 5', 'padel'] }))
+      .mockResolvedValueOnce(jsonResponse({ entries: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          rank: 1,
+          player: {
+            id: 'p-1',
+            handle: 'alice_1',
+            name: 'Alice',
+            elo: 1216,
+            created_at: '2026-11-26T00:00:00Z',
+          },
+          stats: { played: 1, wins: 1, draws: 0, losses: 0, win_rate: 1 },
+          sport_ratings: [
+            {
+              sport: 'football 5',
+              elo: 1216,
+              stats: { played: 1, wins: 1, draws: 0, losses: 0, win_rate: 1 },
+            },
+          ],
+          rating_history: [],
+        }),
+      );
+
+    const api = createApiClient('http://localhost:8080', fetchMock);
+
+    expect(await api.listSports()).toEqual(['football 5', 'padel']);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'http://localhost:8080/api/v1/sports', {
+      method: 'GET',
+    });
+
+    expect(await api.getLeaderboard('football 5')).toEqual([]);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'http://localhost:8080/api/v1/leaderboard?sport=football%205',
+      { method: 'GET' },
+    );
+
+    const profile = await api.getPublicProfile('alice_1', 'football 5');
+    expect(profile.sport_ratings).toHaveLength(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'http://localhost:8080/api/v1/profiles/alice_1?sport=football%205',
+      { method: 'GET' },
+    );
+  });
 });

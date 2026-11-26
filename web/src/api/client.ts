@@ -44,8 +44,9 @@ export interface ApiClient {
   getHealth(): Promise<{ status: string }>;
   listPlayers(): Promise<Player[]>;
   createPlayer(input: CreatePlayerRequest): Promise<Player>;
-  getLeaderboard(): Promise<LeaderboardEntry[]>;
-  getPublicProfile(handle: string): Promise<PlayerProfile>;
+  listSports(): Promise<string[]>;
+  getLeaderboard(sport?: string): Promise<LeaderboardEntry[]>;
+  getPublicProfile(handle: string, sport?: string): Promise<PlayerProfile>;
   listTournaments(): Promise<Tournament[]>;
   createTournament(input: CreateTournamentRequest): Promise<TournamentDetail>;
   getTournamentDetail(id: string): Promise<TournamentDetail>;
@@ -115,13 +116,28 @@ export function createApiClient(
       return request<Player>('/api/v1/players', 'POST', input);
     },
 
-    async getLeaderboard() {
-      const data = await request<{ entries: LeaderboardEntry[] }>('/api/v1/leaderboard', 'GET');
+    async listSports() {
+      const data = await request<{ sports: string[] }>('/api/v1/sports', 'GET');
+      return data.sports;
+    },
+
+    async getLeaderboard(sport) {
+      const trimmed = sport?.trim();
+      const query = trimmed ? `?sport=${encodeURIComponent(trimmed)}` : '';
+      const data = await request<{ entries: LeaderboardEntry[] }>(
+        `/api/v1/leaderboard${query}`,
+        'GET',
+      );
       return data.entries;
     },
 
-    getPublicProfile(handle) {
-      return request<PlayerProfile>(`/api/v1/profiles/${encodeURIComponent(handle)}`, 'GET');
+    getPublicProfile(handle, sport) {
+      const trimmed = sport?.trim();
+      const query = trimmed ? `?sport=${encodeURIComponent(trimmed)}` : '';
+      return request<PlayerProfile>(
+        `/api/v1/profiles/${encodeURIComponent(handle)}${query}`,
+        'GET',
+      );
     },
 
     async listTournaments() {

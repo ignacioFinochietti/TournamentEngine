@@ -46,8 +46,9 @@ Full OpenAPI 3.1 specification: [api/openapi.yaml](api/openapi.yaml) (also serve
 - `GET /healthz` — Service health probe
 - `GET /api/v1/openapi.yaml` — OpenAPI 3.1 contract
 - `POST /api/v1/players`, `GET /api/v1/players`, `GET /api/v1/players/{id}` — Player registration & lookup
-- `GET /api/v1/profiles/{handle}` — Shareable public player profile (rank, record, Elo history)
-- `GET /api/v1/leaderboard` — Live global Elo rankings
+- `GET /api/v1/profiles/{handle}` — Shareable public player profile (rank, record, per-sport breakdown, Elo history; optional `?sport=`)
+- `GET /api/v1/leaderboard` — Live global or per-sport Elo rankings (optional `?sport=`)
+- `GET /api/v1/sports` — Distinct normalized sports with independent Elo ratings and seeding
 - `POST /api/v1/tournaments`, `GET /api/v1/tournaments`, `GET /api/v1/tournaments/{id}` — Tournament scheduling, matches & standings
 - `POST /api/v1/tournaments/{id}/matches/{matchId}/report` — Participant score submission / mutual confirmation / dispute
 - `POST /api/v1/tournaments/{id}/matches/{matchId}/resolve` — Organizer dispute resolution

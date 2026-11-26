@@ -52,6 +52,7 @@ export interface RatingChange {
 export interface RatingHistoryEntry {
   id: number;
   tournament_id: string;
+  sport: string;
   player_id: string;
   opponent_id: string;
   match_id: string;
@@ -62,10 +63,17 @@ export interface RatingHistoryEntry {
   recorded_at: string;
 }
 
+export interface SportRatingSummary {
+  sport: string;
+  elo: number;
+  stats: PlayerStats;
+}
+
 export interface PlayerProfile {
   rank: number;
   player: Player;
   stats: PlayerStats;
+  sport_ratings: SportRatingSummary[];
   rating_history: RatingHistoryEntry[];
 }
 

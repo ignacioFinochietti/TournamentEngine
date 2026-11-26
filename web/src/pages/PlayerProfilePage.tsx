@@ -11,9 +11,14 @@ interface PlayerProfilePageProps {
 export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
+  const [selectedSport, setSelectedSport] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setSelectedSport('');
+  }, [handle]);
 
   useEffect(() => {
     let active = true;
@@ -23,7 +28,7 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
       setCopied(false);
       try {
         const [profileData, allPlayers] = await Promise.all([
-          apiClient.getPublicProfile(handle),
+          apiClient.getPublicProfile(handle, selectedSport || undefined),
           apiClient.listPlayers(),
         ]);
         if (!active) {
@@ -47,7 +52,7 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
     return () => {
       active = false;
     };
-  }, [handle]);
+  }, [handle, selectedSport]);
 
   const playersById = useMemo(
     () => new Map(players.map((p) => [p.id, p])),
@@ -79,7 +84,7 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
     );
   }
 
-  const { player, stats, rank, rating_history: history } = profile;
+  const { player, stats, rank, sport_ratings: sportRatings, rating_history: history } = profile;
 
   return (
     <section>
@@ -93,8 +98,13 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
           <h1 className="page-title">{player.name}</h1>
           <div className="row-wrap" style={{ marginTop: '0.45rem' }}>
             <span className="code-inline">@{player.handle}</span>
-            <span className="badge badge-info">Rank #{rank}</span>
+            <span className="badge badge-info">
+              {rank > 0 ? `Rank #${rank}` : 'Unranked'}
+            </span>
             <span className="badge badge-confirmed">{player.elo} Elo</span>
+            {selectedSport ? (
+              <span className="badge">{selectedSport}</span>
+            ) : null}
           </div>
         </div>
 
@@ -102,6 +112,65 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
           {copied ? 'Copied!' : 'Copy Shareable Link'}
         </button>
       </div>
+
+      {sportRatings.length > 0 ? (
+        <div className="card" style={{ marginBottom: '1.25rem' }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+            <h2 className="card-title" style={{ margin: 0 }}>
+              Ratings by Sport
+            </h2>
+            <div className="row-wrap">
+              <button
+                type="button"
+                className={`btn btn-sm${selectedSport === '' ? ' btn-primary' : ''}`}
+                onClick={() => setSelectedSport('')}
+              >
+                All Sports (Global)
+              </button>
+              {sportRatings.map((sr) => (
+                <button
+                  key={sr.sport}
+                  type="button"
+                  className={`btn btn-sm${selectedSport === sr.sport ? ' btn-primary' : ''}`}
+                  onClick={() => setSelectedSport(sr.sport)}
+                >
+                  {sr.sport}: {sr.elo}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Sport</th>
+                  <th className="num-col">Elo</th>
+                  <th className="num-col">Played</th>
+                  <th className="num-col">W-D-L</th>
+                  <th className="num-col">Win Rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sportRatings.map((sr) => (
+                  <tr key={sr.sport}>
+                    <td>
+                      <span className="badge badge-info">{sr.sport}</span>
+                    </td>
+                    <td className="num-col">
+                      <strong>{sr.elo}</strong>
+                    </td>
+                    <td className="num-col">{sr.stats.played}</td>
+                    <td className="num-col">
+                      {sr.stats.wins}-{sr.stats.draws}-{sr.stats.losses}
+                    </td>
+                    <td className="num-col">{formatWinRate(sr.stats.win_rate)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
 
       <div className="stats-grid">
         <div className="stat-card">
@@ -127,7 +196,9 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
       </div>
 
       <div className="card">
-        <h2 className="card-title">Elo Rating History ({history.length})</h2>
+        <h2 className="card-title">
+          {selectedSport ? `Elo Rating History — ${selectedSport}` : 'Elo Rating History'} ({history.length})
+        </h2>
         {history.length === 0 ? (
           <p className="muted">No confirmed matches recorded yet for this player.</p>
         ) : (
@@ -136,6 +207,7 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
               <thead>
                 <tr>
                   <th>Outcome</th>
+                  <th>Sport</th>
                   <th>Opponent</th>
                   <th className="num-col">Rating</th>
                   <th className="num-col">Delta</th>
@@ -152,6 +224,9 @@ export function PlayerProfilePage({ handle }: PlayerProfilePageProps) {
                     <tr key={item.id}>
                       <td>
                         <span className={`badge badge-${item.outcome}`}>{item.outcome}</span>
+                      </td>
+                      <td>
+                        <span className="badge">{item.sport || '—'}</span>
                       </td>
                       <td>
                         {opponent ? (
