@@ -19,8 +19,8 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
 - `T1` (`S4`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `768f377`) — Pure Elo rating calculator & per-match history (`domain/types.go`, `domain/errors.go`, `domain/elo.go`, `domain/elo_test.go`)
 - `T2` (`S2`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `dcbd466`) — Match reporting state machine & dispute resolution (`domain/match.go`, `domain/match_test.go`)
 - `T3` (`S1, S3`, route: `inline` — single coherent domain package, sequential shared types, status: `done`, commit: `d8c05a8`) — Single-elimination with byes, league/group generators, automatic bracket advancement & standings (`domain/bracket.go`, `domain/bracket_test.go`, `README.md`)
-- `T4` (`S3, S4, S5`, route: `inline`, status: `done`, commit: `pending commit SHA`) — Stage 2: Transactional pure-Go SQLite repository & application use cases (`go.mod`, `go.sum`, `internal/app/*`, `internal/storage/sqlite/*`)
-- `T5` (`S4, S5`, route: `inline`, status: `pending`, commit: `—`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract
+- `T4` (`S3, S4, S5`, route: `inline`, status: `done`, commit: `2a20b37`) — Stage 2: Transactional pure-Go SQLite repository & application use cases (`go.mod`, `go.sum`, `internal/app/*`, `internal/storage/sqlite/*`)
+- `T5` (`S4, S5`, route: `inline`, status: `done`, commit: `pending commit SHA`) — Stage 2: Stdlib `net/http` REST API & `api/openapi.yaml` contract (`api/*`, `internal/httpapi/*`, `cmd/server/main.go`, `README.md`)
 - `T6` (`S6`, route: `inline`, status: `pending`, commit: `—`) — Stage 3: Lightweight React + Vite UI
 
 ## Log
@@ -73,4 +73,9 @@ Test runner: go test -v -cover ./... & go vet ./... (-race unavailable on Window
   - Dependency: Added `modernc.org/sqlite v1.63.0` (`go.mod` / `go.sum`, zero CGO).
   - RED: `go test ./internal/app` (`undefined: Service`) and `go test ./internal/storage/sqlite` (`no non-test Go files`).
   - GREEN: Implemented `internal/app/{errors,models,store,service}.go` and `internal/storage/sqlite/{schema.sql,store.go}` with atomic SQL transactions (`InTx` wrapping match confirmation + `AdvanceWinner` + `CalculateElo` + `rating_history` + tournament completion).
-  - Verified: `go test -count=1 -v -cover ./domain ./internal/app ./internal/storage/sqlite` PASS (`domain` 94.3%, `internal/app` 75.0%, `internal/storage/sqlite` 73.5%, including explicit `TestAtomicTransactionRollbackOnAdvanceConflict`) & `go vet ./...` PASS (exit 0). Risk: `item 5 (new external Go dependency modernc.org/sqlite)` — independent read-only verifier runs at Stage 2 closure.
+  - Verified: `go test -count=1 -v -cover ./domain ./internal/app ./internal/storage/sqlite` PASS (`domain` 94.3%, `internal/app` 75.0%, `internal/storage/sqlite` 73.5%, including explicit `TestAtomicTransactionRollbackOnAdvanceConflict`) & `go vet ./...` PASS (exit 0). Commit: `2a20b37`. Risk: `item 5 (new external Go dependency modernc.org/sqlite)` — independent read-only verifier runs at Stage 2 closure.
+
+- **T5 Evidence (2026-11-26)**:
+  - RED: `go test ./internal/httpapi` failed (`no non-test Go files`).
+  - GREEN: Implemented `api/openapi.yaml`, `api/spec.go`, `internal/httpapi/{server,handlers}.go`, `cmd/server/main.go`, and updated `README.md`.
+  - Verified: `go test -count=1 -cover ./...` PASS (`domain` 94.3%, `internal/app` 75.0%, `internal/httpapi` 88.4%, `internal/storage/sqlite` 73.5%), `go vet ./...` PASS (exit 0), and `go build ./cmd/server` PASS (exit 0). Note: standalone binary launch via `Start-Process` and loopback TCP `connectex` inside `httptest.NewServer` were blocked by Windows Application Control / sandbox socket isolation, so live TCP socket binding was skipped and HTTP end-to-end tests exercise `httpapi.NewHandler` + real SQLite via `httptest.ResponseRecorder`. Risk: `none` beyond `T4` item 5.
